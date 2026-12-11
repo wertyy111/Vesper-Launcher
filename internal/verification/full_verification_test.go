@@ -1069,7 +1069,7 @@ func Test54_SelectedVersionFallbackOnDelete(t *testing.T) {
 
 // Check 55: Frontend red trash can action binding
 func Test55_RedTrashCanButtonBinding(t *testing.T) {
-	cssPath := "/home/mikel/.gemini/antigravity/scratch/Vesper-Launcher-Go/frontend/src/styles.css"
+	cssPath := filepath.Join("..", "..", "frontend", "src", "styles.css")
 	data, err := os.ReadFile(cssPath)
 	if err != nil {
 		t.Fatalf("Check 55 Failed: Cannot read styles.css: %v", err)
@@ -1086,7 +1086,7 @@ func Test55_RedTrashCanButtonBinding(t *testing.T) {
 
 // Check 56: Frontend dynamic button state: Установить vs Играть
 func Test56_InstallVsPlayButtonState(t *testing.T) {
-	appTsxPath := "/home/mikel/.gemini/antigravity/scratch/Vesper-Launcher-Go/frontend/src/App.tsx"
+	appTsxPath := filepath.Join("..", "..", "frontend", "src", "App.tsx")
 	data, err := os.ReadFile(appTsxPath)
 	if err != nil {
 		t.Fatalf("Check 56 Failed: Cannot read App.tsx: %v", err)
@@ -1274,7 +1274,7 @@ func Test65_WindowDimensionConstraints(t *testing.T) {
 
 // Check 66: System font integrity: Segoe UI preserved across all CSS stylesheets
 func Test66_SegoeUiFontPreservation(t *testing.T) {
-	cssPath := "/home/mikel/.gemini/antigravity/scratch/Vesper-Launcher-Go/frontend/src/styles.css"
+	cssPath := filepath.Join("..", "..", "frontend", "src", "styles.css")
 	data, err := os.ReadFile(cssPath)
 	if err != nil {
 		t.Fatalf("Check 66 Failed: Cannot read styles.css: %v", err)
@@ -1289,7 +1289,7 @@ func Test66_SegoeUiFontPreservation(t *testing.T) {
 
 // Check 67: No unwanted custom fonts injected or overridden in HTML/CSS
 func Test67_NoUnwantedCustomFontInjection(t *testing.T) {
-	htmlPath := "/home/mikel/.gemini/antigravity/scratch/Vesper-Launcher-Go/frontend/index.html"
+	htmlPath := filepath.Join("..", "..", "frontend", "index.html")
 	data, err := os.ReadFile(htmlPath)
 	if err != nil {
 		t.Fatalf("Check 67 Failed: Cannot read index.html: %v", err)
@@ -1303,7 +1303,7 @@ func Test67_NoUnwantedCustomFontInjection(t *testing.T) {
 
 // Check 68: Frameless window chrome configuration
 func Test68_FramelessWindowConfiguration(t *testing.T) {
-	mainPath := "/home/mikel/.gemini/antigravity/scratch/Vesper-Launcher-Go/main.go"
+	mainPath := filepath.Join("..", "..", "main.go")
 	data, err := os.ReadFile(mainPath)
 	if err != nil {
 		t.Fatalf("Check 68 Failed: Cannot read main.go: %v", err)
@@ -1342,7 +1342,7 @@ func Test69_IpcBridgeCommandRouting(t *testing.T) {
 
 // Check 70: Full frontend build asset generation
 func Test70_FrontendAssetIntegrity(t *testing.T) {
-	distIndex := "/home/mikel/.gemini/antigravity/scratch/Vesper-Launcher-Go/frontend/dist/index.html"
+	distIndex := filepath.Join("..", "..", "frontend", "dist", "index.html")
 	data, err := os.ReadFile(distIndex)
 	if err != nil {
 		t.Fatalf("Check 70 Failed: Cannot read frontend/dist/index.html: %v", err)
