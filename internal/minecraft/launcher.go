@@ -2,27 +2,37 @@ package minecraft
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"vesper-launcher/internal/auth"
 	"vesper-launcher/internal/java"
 	"vesper-launcher/internal/platform"
+	"vesper-launcher/internal/skins"
 )
 
 type LaunchOptions struct {
-	VersionID       string
-	Nickname        string
-	MemoryMb        int
-	JavaRuntimeMode string
-	CustomJava      string
-	CustomJvm       string
-	OnProgress      func(percent float64, message string)
-	OnGameStart     func()
-	OnGameFinish    func(exitCode int)
+	VersionID        string
+	Nickname         string
+	AccountType      string
+	MicrosoftSession *auth.MicrosoftSession
+	SkinPNG          []byte
+	SkinURL          string
+	SkinIsSlim       bool
+	SkinRegistry     *skins.Registry
+	CloudAPIBaseURL  string
+	MemoryMb         int
+	JavaRuntimeMode  string
+	CustomJava       string
+	CustomJvm        string
+	OnProgress       func(percent float64, message string)
+	OnGameStart      func()
+	OnGameFinish     func(exitCode int)
 }
 
 // LaunchGame orchestrates the full sequence of verifying files, building arguments, and spawning the Minecraft process.
@@ -134,16 +144,68 @@ func LaunchGame(opts LaunchOptions) (*exec.Cmd, error) {
 		opts.OnProgress(90, "Формирование аргументов запуска...")
 	}
 
-	// 6. Auth profile
-	profile := auth.CreateOfflineProfile(opts.Nickname)
+	// 6. Auth profile & custom skin bridge
+	var (
+		playerName         string
+		userUUID           string
+		userToken          string
+		userType           string
+		userPropsJSON      string
+		authlibPath        string
+		vesperAPIBaseURL   string
+	)
 
-	userUUID := profile.UUID
-	userToken := profile.AccessToken
-	userType := "mojang"
-	if isLegacyVersion(opts.VersionID) {
-		raw := strings.ReplaceAll(profile.UUID, "-", "")
-		userUUID = raw
-		userToken = raw
+	if opts.AccountType == "microsoft" && opts.MicrosoftSession != nil && opts.MicrosoftSession.AccessToken != "" {
+		playerName = opts.MicrosoftSession.Username
+		userUUID = opts.MicrosoftSession.UUID
+		userToken = opts.MicrosoftSession.AccessToken
+		userType = "msa"
+		userPropsJSON = "{}"
+	} else {
+		profile := auth.CreateOfflineProfile(opts.Nickname)
+		playerName = profile.Username
+		userUUID = profile.UUID
+		userToken = profile.AccessToken
+		userType = "mojang"
+		if isLegacyVersion(opts.VersionID) {
+			raw := strings.ReplaceAll(profile.UUID, "-", "")
+			userUUID = raw
+			userToken = raw
+		}
+
+		// Start local Vesper Yggdrasil server & attach authlib-injector for custom skins
+		if srv, srvErr := auth.GetOrStartVesperAuthServer(opts.SkinRegistry, opts.CloudAPIBaseURL); srvErr == nil && srv != nil {
+			skinPNG := opts.SkinPNG
+			skinURL := opts.SkinURL
+			isSlim := opts.SkinIsSlim
+
+			// If no local PNG selected, check cloud skin registry for this user
+			if len(skinPNG) == 0 && (skinURL == "" || strings.HasPrefix(skinURL, "/assets/")) && opts.SkinRegistry != nil {
+				if cloudEntry := opts.SkinRegistry.GetByUsername(opts.CloudAPIBaseURL, playerName); cloudEntry != nil {
+					if cloudEntry.TextureURL != "" {
+						skinURL = cloudEntry.TextureURL
+						isSlim = cloudEntry.IsSlim
+					}
+				}
+			}
+			if strings.HasPrefix(skinURL, "/assets/") || strings.HasPrefix(skinURL, "data:") {
+				skinURL = ""
+			}
+
+			if prepared, regErr := srv.RegisterProfile(playerName, profile.UUID, userToken, skinURL, skinPNG, isSlim); regErr == nil && prepared != nil {
+				userPropsJSON = prepared.UserPropertiesJSON
+				vesperAPIBaseURL = prepared.APIBaseURL
+			}
+
+			if opts.OnProgress != nil {
+				opts.OnProgress(92, "Подготовка модуля скинов...")
+			}
+			ctxAuthlib, cancelAuthlib := context.WithTimeout(context.Background(), 20*time.Second)
+			if jarPath, injErr := auth.EnsureAuthlibInjector(ctxAuthlib); injErr == nil && jarPath != "" {
+				authlibPath = jarPath
+			}
+			cancelAuthlib()
+		}
 	}
 
 	// 7. Assets resolution
@@ -187,23 +249,26 @@ func LaunchGame(opts LaunchOptions) (*exec.Cmd, error) {
 	}
 
 	ctx := LaunchContext{
-		MinecraftDir:    mcDir,
-		VersionID:       opts.VersionID,
-		ParentVersionID: parentID,
-		NativesDir:      nativesDir,
-		Classpath:    classpath,
-		MainClass:    mainClass,
-		Username:     profile.Username,
-		UUID:         userUUID,
-		AccessToken:  userToken,
-		UserType:     userType,
-		VersionType:  "release",
-		AssetsDir:    assetsDir,
-		AssetIndex:   assetIndex,
-		MemoryMb:     opts.MemoryMb,
-		CustomJvm:    opts.CustomJvm,
-		GameArgs:     gameArgsList,
-		JvmArgs:      jvmArgsList,
+		MinecraftDir:        mcDir,
+		VersionID:           opts.VersionID,
+		ParentVersionID:     parentID,
+		NativesDir:          nativesDir,
+		Classpath:           classpath,
+		MainClass:           mainClass,
+		Username:            playerName,
+		UUID:                userUUID,
+		AccessToken:         userToken,
+		UserType:            userType,
+		VersionType:         "release",
+		UserPropertiesJSON:  userPropsJSON,
+		AuthlibInjectorPath: authlibPath,
+		VesperAPIBaseURL:    vesperAPIBaseURL,
+		AssetsDir:           assetsDir,
+		AssetIndex:          assetIndex,
+		MemoryMb:            opts.MemoryMb,
+		CustomJvm:           opts.CustomJvm,
+		GameArgs:            gameArgsList,
+		JvmArgs:             jvmArgsList,
 	}
 
 	jvmArgs := BuildJvmArguments(ctx)

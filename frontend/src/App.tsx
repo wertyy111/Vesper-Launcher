@@ -995,7 +995,13 @@ function App() {
                       const showProgressBar = isVersionOperationActive || isProgressIndeterminate || (progressPercent > 0 && progressPercent < 100);
                       const langCode = String(launcher?.settings?.minecraftLanguageCode || navigator.language || 'ru').toLowerCase();
                       const newsButtonLabel = langCode.startsWith('ru') || langCode === 'auto' ? 'Новости' : 'NEWS';
-                      const shouldShowStatus = (showProgressBar || runtimeError || isVersionOperationActive) && !!displayStatus;
+                      const isErrorOrAlertStatus =
+                        displayStatus.startsWith('Ошибка') ||
+                        displayStatus.startsWith('Игра завершилась') ||
+                        displayStatus.startsWith('Не удалось') ||
+                        displayStatus.startsWith('Сессия') ||
+                        displayStatus.startsWith('Обновление установлено');
+                      const shouldShowStatus = (showProgressBar || runtimeError || isVersionOperationActive || isErrorOrAlertStatus) && !!displayStatus;
 
                       return (
                         <>

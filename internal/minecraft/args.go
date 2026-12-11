@@ -8,23 +8,26 @@ import (
 )
 
 type LaunchContext struct {
-	MinecraftDir    string
-	VersionID       string
-	ParentVersionID string
-	NativesDir      string
-	Classpath    string
-	MainClass    string
-	Username     string
-	UUID         string
-	AccessToken  string
-	UserType     string
-	VersionType  string
-	AssetsDir    string
-	AssetIndex   string
-	MemoryMb     int
-	CustomJvm    string
-	GameArgs     []any
-	JvmArgs      []any
+	MinecraftDir        string
+	VersionID           string
+	ParentVersionID     string
+	NativesDir          string
+	Classpath           string
+	MainClass           string
+	Username            string
+	UUID                string
+	AccessToken         string
+	UserType            string
+	VersionType         string
+	UserPropertiesJSON  string
+	AuthlibInjectorPath string
+	VesperAPIBaseURL    string
+	AssetsDir           string
+	AssetIndex          string
+	MemoryMb            int
+	CustomJvm           string
+	GameArgs            []any
+	JvmArgs             []any
 }
 
 // CheckRules evaluates whether a library or argument rule matches the current OS.
@@ -120,17 +123,28 @@ func BuildJvmArguments(ctx LaunchContext) []string {
 	args = append(args, "--add-opens=java.base/java.util=ALL-UNNAMED")
 
 	// Force multiplayer button and chat enabled in offline mode (from C# line 8917)
-	args = append(args, "-Dcom.mojang.minecraft.multiplayer=true")
-	args = append(args, "-Dcom.mojang.minecraft.onlineChat=true")
-	args = append(args, "-Dcom.mojang.minecraft.chat=true")
+	if ctx.UserType != "msa" {
+		args = append(args, "-Dcom.mojang.minecraft.multiplayer=true")
+		args = append(args, "-Dcom.mojang.minecraft.onlineChat=true")
+		args = append(args, "-Dcom.mojang.minecraft.chat=true")
+	}
 
-	// TLauncher-style 1.16.5 / 1.16.x offline multiplayer fix:
-	// In Minecraft 1.16.4/1.16.5, Mojang added Microsoft account safety privilege checks.
-	// When launched without a Microsoft account, contacting api.minecraftservices.com returns 401 Unauthorized,
-	// which locks the "Multiplayer" button ("Сетевая игра отключена. Проверьте настройки учетной записи Microsoft").
-	// Setting api services hosts to nope.invalid forces Minecraft to catch UnknownHostException,
-	// causing it to fall back to enabling multiplayer in offline mode!
-	if strings.Contains(ctx.VersionID, "1.16") || strings.Contains(ctx.ParentVersionID, "1.16") {
+	// Authlib-injector + local Vesper Yggdrasil server for custom skins & multiplayer privileges
+	hasAuthlib := strings.TrimSpace(ctx.AuthlibInjectorPath) != "" && strings.TrimSpace(ctx.VesperAPIBaseURL) != ""
+	if hasAuthlib {
+		args = append(args,
+			"-Dauthlibinjector.noLogFile",
+			"-Dauthlibinjector.noShowServerName",
+			"-Dauthlibinjector.mojangAntiFeatures=enabled",
+			"-Dauthlibinjector.profileKey=disabled",
+			"-Dauthlibinjector.usernameCheck=disabled",
+			fmt.Sprintf("-javaagent:%s=%s", ctx.AuthlibInjectorPath, ctx.VesperAPIBaseURL),
+			"-Dely.authlib.fetchMissingSkinsByUsername=true",
+			"-Dely.authlib.skipValidatePropertySignature=true",
+			fmt.Sprintf("-Dely.authlib.offlineProfileLookupUrl=%s/ely/profile/", strings.TrimRight(ctx.VesperAPIBaseURL, "/")),
+		)
+	} else if ctx.UserType != "msa" && (strings.Contains(ctx.VersionID, "1.16") || strings.Contains(ctx.ParentVersionID, "1.16")) {
+		// Fallback TLauncher-style 1.16.x offline multiplayer fix when authlib-injector is unavailable
 		args = append(args, "-Dminecraft.api.auth.host=https://nope.invalid")
 		args = append(args, "-Dminecraft.api.account.host=https://nope.invalid")
 		args = append(args, "-Dminecraft.api.session.host=https://nope.invalid")
@@ -179,6 +193,11 @@ func getReplacements(ctx LaunchContext) map[string]string {
 		cpSep = ";"
 	}
 
+	userProps := strings.TrimSpace(ctx.UserPropertiesJSON)
+	if userProps == "" {
+		userProps = "{}"
+	}
+
 	return map[string]string{
 		"${auth_player_name}":    ctx.Username,
 		"${version_name}":        ctx.VersionID,
@@ -189,7 +208,7 @@ func getReplacements(ctx LaunchContext) map[string]string {
 		"${auth_access_token}":   ctx.AccessToken,
 		"${user_type}":           ctx.UserType,
 		"${version_type}":        ctx.VersionType,
-		"${user_properties}":     "{}",
+		"${user_properties}":     userProps,
 		"${clientid}":            "offline-client",
 		"${auth_xuid}":           "0",
 		"${classpath}":           ctx.Classpath,
@@ -330,16 +349,25 @@ func BuildGameArguments(ctx LaunchContext, rawTemplate string) []string {
 		}
 	}
 
-	// Ensure --userProperties is passed if not present
+	// Ensure --userProperties (and --profileProperties when textures present) are passed
+	userProps := strings.TrimSpace(ctx.UserPropertiesJSON)
+	if userProps == "" {
+		userProps = "{}"
+	}
 	hasUserProps := false
+	hasProfileProps := false
 	for _, arg := range result {
 		if strings.EqualFold(arg, "--userProperties") {
 			hasUserProps = true
-			break
+		} else if strings.EqualFold(arg, "--profileProperties") {
+			hasProfileProps = true
 		}
 	}
 	if !hasUserProps {
-		result = append(result, "--userProperties", "{}")
+		result = append(result, "--userProperties", userProps)
+	}
+	if !hasProfileProps && userProps != "{}" {
+		result = append(result, "--profileProperties", userProps)
 	}
 
 	return result

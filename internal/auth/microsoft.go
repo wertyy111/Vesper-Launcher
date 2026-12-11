@@ -266,6 +266,54 @@ func (s *MicrosoftAuthService) SaveSession(sess *MicrosoftSession) {
 	}
 }
 
+func (s *MicrosoftAuthService) ClearSession() {
+	p := filepath.Join(platform.GetVesperConfigDir(), "msa-session.json")
+	_ = os.Remove(p)
+}
+
+func (s *MicrosoftAuthService) RefreshSession(existing *MicrosoftSession) (*MicrosoftSession, error) {
+	if existing == nil || existing.RefreshToken == "" {
+		return nil, fmt.Errorf("missing refresh token")
+	}
+
+	tokenEndpoint := fmt.Sprintf("https://login.microsoftonline.com/%s/oauth2/v2.0/token", AzureTenantID)
+	data := url.Values{}
+	data.Set("client_id", AzureClientID)
+	data.Set("grant_type", "refresh_token")
+	data.Set("refresh_token", existing.RefreshToken)
+	data.Set("scope", MsaScope)
+
+	resp, err := s.client.PostForm(tokenEndpoint, data)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("microsoft token refresh failed: %s", resp.Status)
+	}
+
+	var tokenResp struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+	}
+	if err := json.Unmarshal(body, &tokenResp); err != nil || tokenResp.AccessToken == "" {
+		return nil, fmt.Errorf("failed to parse refreshed microsoft token")
+	}
+	nextRefresh := tokenResp.RefreshToken
+	if nextRefresh == "" {
+		nextRefresh = existing.RefreshToken
+	}
+
+	updated, err := s.exchangeForMinecraft(tokenResp.AccessToken, nextRefresh)
+	if err != nil {
+		return nil, err
+	}
+	s.SaveSession(updated)
+	return updated, nil
+}
+
 func (s *MicrosoftAuthService) LoadSession() *MicrosoftSession {
 	configDir := platform.GetVesperConfigDir()
 	p := filepath.Join(configDir, "msa-session.json")

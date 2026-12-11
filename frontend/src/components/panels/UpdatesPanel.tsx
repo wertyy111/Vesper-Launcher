@@ -2,7 +2,7 @@ import { photinoBridge } from '../../bridge';
 import type { LauncherSnapshot } from '../../types';
 
 function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 Б';
+  if (!Number.isFinite(bytes) || bytes <= 0) return '—';
   const units = ['Б', 'КБ', 'МБ', 'ГБ'];
   let value = bytes;
   let unitIndex = 0;
@@ -39,7 +39,7 @@ export function UpdatesPanel({ launcher }: { launcher: LauncherSnapshot }) {
                 <footer className="updates-release-card__footer">
                   <div>
                     <strong className="updates-release-version">Версия {versionLabel}</strong>
-                    <span>Готова к установке без отдельного установщика</span>
+                    <span>{updates.title ? String(updates.title) : 'Готова к загрузке и обновлению'}</span>
                   </div>
                   <span className="updates-ready-badge">Доступно</span>
                 </footer>
@@ -47,12 +47,8 @@ export function UpdatesPanel({ launcher }: { launcher: LauncherSnapshot }) {
 
               <div className="settings-toggle-row updates-setting-row">
                 <div>
-                  <strong>{updates.usesDelta ? 'Только изменённые файлы' : 'Полный пакет'}</strong>
-                  <p>
-                    {updates.usesDelta
-                      ? 'Velopack применит компактное delta-обновление.'
-                      : 'Delta недоступна, поэтому будет загружен полный пакет.'}
-                  </p>
+                  <strong>{updates.assetName ? String(updates.assetName) : 'Пакет обновления'}</strong>
+                  <p>{updates.releaseNotes ? String(updates.releaseNotes) : 'Будет загружена актуальная сборка с GitHub Releases.'}</p>
                 </div>
                 <span className="updates-size-pill">{formattedSize}</span>
               </div>
@@ -83,10 +79,16 @@ export function UpdatesPanel({ launcher }: { launcher: LauncherSnapshot }) {
           ) : (
             <div className="settings-toggle-row updates-setting-row">
               <div>
-                <strong>Установлена последняя версия</strong>
-                <p>Новые обновления появятся в верхней панели автоматически.</p>
+                <strong>Установлена последняя версия ({versionLabel})</strong>
+                <p>Новые обновления появятся автоматически или по кнопке проверки.</p>
               </div>
-              <span className="updates-ready-badge is-current">Актуально</span>
+              <button
+                className="subtle-button"
+                onClick={() => photinoBridge.sendCommand('updates.check')}
+                type="button"
+              >
+                Проверить
+              </button>
             </div>
           )}
         </div>

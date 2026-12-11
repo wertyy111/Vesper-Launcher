@@ -21,6 +21,15 @@ type UpdateProgress struct {
 	ProgressText    string   `json:"progressText"`
 }
 
+type NewsItem struct {
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Summary     string `json:"summary"`
+	ContentUrl  string `json:"contentUrl,omitempty"`
+	PublishedAt string `json:"publishedAt,omitempty"`
+	Badge       string `json:"badge,omitempty"`
+}
+
 type LauncherSnapshot struct {
 	ActiveSection      string             `json:"activeSection"`
 	ActiveSettingsTab  string             `json:"activeSettingsTab"`
@@ -30,6 +39,7 @@ type LauncherSnapshot struct {
 	NotificationsCount int                `json:"notificationsCount"`
 	Notifications      []map[string]any   `json:"notifications"`
 	Updates            UpdatesSnapshot    `json:"updates"`
+	News               []NewsItem         `json:"news"`
 	Theme              ThemeSnapshot      `json:"theme"`
 	Main               MainSnapshot       `json:"main"`
 	Account            AccountSnapshot    `json:"account"`
@@ -45,6 +55,10 @@ type UpdatesSnapshot struct {
 	Version          string  `json:"version"`
 	Title            string  `json:"title,omitempty"`
 	ReleaseNotes     string  `json:"releaseNotes,omitempty"`
+	DownloadUrl      string  `json:"downloadUrl,omitempty"`
+	ReleasePageUrl   string  `json:"releasePageUrl,omitempty"`
+	AssetName        string  `json:"assetName,omitempty"`
+	Sha256           string  `json:"sha256,omitempty"`
 	UsesDelta        bool    `json:"usesDelta"`
 	DeltaCount       int     `json:"deltaCount"`
 	DownloadBytes    int64   `json:"downloadBytes"`
@@ -83,16 +97,22 @@ type MainSnapshot struct {
 }
 
 type AccountSnapshot struct {
-	Mode                    string   `json:"mode"`
-	AccountStateText        string   `json:"accountStateText"`
-	CurrentNickname         string   `json:"currentNickname"`
-	AvatarUrl               string   `json:"avatarUrl"`
-	AvatarPlaceholder       string   `json:"avatarPlaceholder"`
-	HasAccount              bool     `json:"hasAccount"`
-	HasAuthenticatedSession bool     `json:"hasAuthenticatedSession"`
-	AccountType             string   `json:"accountType"`
-	RecentUsernames         []string `json:"recentUsernames"`
-	CanChangeAvatar         bool     `json:"canChangeAvatar"`
+	Mode                     string   `json:"mode"`
+	NicknameInput            string   `json:"nicknameInput"`
+	AccountStateText         string   `json:"accountStateText"`
+	StatusError              string   `json:"statusError,omitempty"`
+	StatusMessage            string   `json:"statusMessage,omitempty"`
+	CurrentNickname          string   `json:"currentNickname"`
+	AvatarUrl                string   `json:"avatarUrl"`
+	AvatarPlaceholder        string   `json:"avatarPlaceholder"`
+	HasAccount               bool     `json:"hasAccount"`
+	HasAuthenticatedSession  bool     `json:"hasAuthenticatedSession"`
+	AccountType              string   `json:"accountType"`
+	RecentUsernames          []string `json:"recentUsernames"`
+	CanChangeAvatar          bool     `json:"canChangeAvatar"`
+	IsSubmitting             bool     `json:"isSubmitting"`
+	MicrosoftDeviceCode      string   `json:"microsoftDeviceCode,omitempty"`
+	MicrosoftVerificationUri string   `json:"microsoftVerificationUri,omitempty"`
 }
 
 type SettingsSnapshot struct {
@@ -112,6 +132,9 @@ type SettingsSnapshot struct {
 	AutoCloseOnLaunch            bool                `json:"autoCloseOnLaunch"`
 	RestoreLauncherAfterGameExit bool                `json:"restoreLauncherAfterGameExit"`
 	ClickSoundEnabled            bool                `json:"clickSoundEnabled"`
+	ShowSnapshotVersions         bool                `json:"showSnapshotVersions"`
+	ShowBetaVersions             bool                `json:"showBetaVersions"`
+	ShowAlphaVersions            bool                `json:"showAlphaVersions"`
 	JavaRuntimeMode              string              `json:"javaRuntimeMode"`
 	JavaModeHint                 string              `json:"javaModeHint"`
 	AutoMemoryHint               string              `json:"autoMemoryHint"`
@@ -134,6 +157,7 @@ type SkinSnapshot struct {
 	SelectedSkinIsSlim bool   `json:"selectedSkinIsSlim"`
 	ModelPreferenceId  string `json:"modelPreferenceId"`
 	SelectedSkinLabel  string `json:"selectedSkinLabel"`
+	CloudSyncStatus    string `json:"cloudSyncStatus,omitempty"`
 }
 
 type BackgroundItem struct {
@@ -199,6 +223,7 @@ type FriendEntry struct {
 
 type FriendRequest struct {
 	ID                string `json:"id"`
+	RequestId         string `json:"requestId"`
 	FromUser          string `json:"fromUser"`
 	Sender            string `json:"sender"`
 	Username          string `json:"username"`
@@ -206,6 +231,7 @@ type FriendRequest struct {
 	AvatarPlaceholder string `json:"avatarPlaceholder"`
 	CreatedAt         string `json:"createdAt"`
 	SentTime          string `json:"sentTime"`
+	SubtitleText      string `json:"subtitleText"`
 }
 
 type FriendsSnapshot struct {
@@ -214,6 +240,9 @@ type FriendsSnapshot struct {
 	ProfileNickname          string          `json:"profileNickname"`
 	ProfileType              string          `json:"profileType"`
 	CanManage                bool            `json:"canManage"`
+	FriendNicknameInput      string          `json:"friendNicknameInput"`
+	VesperNetStatus          string          `json:"vesperNetStatus"`
+	StatusError              string          `json:"statusError,omitempty"`
 	Friends                  []FriendEntry   `json:"friends"`
 	IncomingRequests         []FriendRequest `json:"incomingRequests"`
 }

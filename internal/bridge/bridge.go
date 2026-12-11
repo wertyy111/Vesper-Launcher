@@ -1,9 +1,15 @@
 package bridge
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	"image/png"
 	"io"
 	"net/http"
 	"os"
@@ -11,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pkg/browser"
@@ -22,25 +29,30 @@ import (
 	"vesper-launcher/internal/models"
 	"vesper-launcher/internal/mods"
 	"vesper-launcher/internal/platform"
+	"vesper-launcher/internal/skins"
 	"vesper-launcher/internal/state"
 	"vesper-launcher/internal/updater"
 )
 
 type BridgeService struct {
-	ctx        context.Context
-	state      *state.LauncherState
-	account    *account.VesperAccountService
-	msaAuth    *auth.MicrosoftAuthService
-	modsClient *mods.ModrinthClient
-	updaterSvc *updater.UpdateService
+	ctx          context.Context
+	state        *state.LauncherState
+	account      *account.VesperAccountService
+	msaAuth      *auth.MicrosoftAuthService
+	msaMu        sync.RWMutex
+	msaSession   *auth.MicrosoftSession
+	skinRegistry *skins.Registry
+	modsClient   *mods.ModrinthClient
+	updaterSvc   *updater.UpdateService
 }
 
 func NewBridgeService(s *state.LauncherState) *BridgeService {
 	b := &BridgeService{
-		state:      s,
-		msaAuth:    auth.NewMicrosoftAuthService(),
-		modsClient: mods.NewModrinthClient(),
-		updaterSvc: updater.NewUpdateService("1.0.65"),
+		state:        s,
+		msaAuth:      auth.NewMicrosoftAuthService(),
+		skinRegistry: skins.NewRegistry(),
+		modsClient:   mods.NewModrinthClient(),
+		updaterSvc:   updater.NewUpdateService("1.0.66"),
 	}
 
 	b.account = account.NewVesperAccountService(func(nick, avatar string, friends []models.FriendEntry, requests []models.FriendRequest) {
@@ -50,6 +62,31 @@ func NewBridgeService(s *state.LauncherState) *BridgeService {
 		}
 		b.EmitSnapshot()
 	})
+
+	b.account.SetCallbacks(
+		func(cloudSkin *account.CloudSkinInfo) {
+			b.handleCloudSkinSync(cloudSkin)
+		},
+		func() {
+			b.state.SetAuth(false, "offline", "", "")
+			b.state.SetAccountFeedback("Сессия Vesper истекла, войдите снова.", "", false)
+			b.EmitSnapshot()
+		},
+	)
+
+	// Restore cached Microsoft session if no Vesper session is active
+	if !b.account.IsAuthenticated() {
+		if msa := b.msaAuth.LoadSession(); msa != nil {
+			b.msaSession = msa
+			b.state.SetAuth(true, "microsoft", msa.Username, "")
+			if msa.SkinURL != "" {
+				_, curURL, _ := b.state.GetSkinLaunchInfo()
+				if curURL == "" || curURL == "/assets/steve.png" {
+					b.state.SetSkin(msa.SkinURL, "", "Скин Microsoft", false, "")
+				}
+			}
+		}
+	}
 
 	return b
 }
@@ -61,17 +98,97 @@ func (b *BridgeService) SetContext(ctx context.Context) {
 }
 
 func (b *BridgeService) initBackgroundTasks() {
-	// 1. Initial version catalog discovery
 	b.refreshVersionCatalog()
-
-	// 2. Initial mods search
 	b.searchMods("", "Моды", "modrinth")
 
-	// 3. Initial update check
 	if up, err := b.updaterSvc.CheckUpdate(); err == nil && up != nil {
 		b.state.SetUpdates(*up)
+		if news := b.updaterSvc.CachedNews(); len(news) > 0 {
+			b.state.SetNews(news)
+		}
 	}
 
+	b.EmitSnapshot()
+}
+
+func (b *BridgeService) handleCloudSkinSync(cloudSkin *account.CloudSkinInfo) {
+	if cloudSkin == nil || cloudSkin.TextureURL == "" {
+		return
+	}
+	// Do not overwrite if user already has a local active skin file unless URL matches or local is default
+	localPath, curURL, _ := b.state.GetSkinLaunchInfo()
+	if localPath != "" && curURL != "" && curURL != "/assets/steve.png" {
+		return
+	}
+
+	pngBytes, err := b.skinRegistry.DownloadSkinImage(cloudSkin.TextureURL)
+	if err != nil || len(pngBytes) == 0 {
+		return
+	}
+	normPNG, detectedSlim, err := skins.NormalizeSkinPNG(pngBytes)
+	if err != nil {
+		return
+	}
+	savedPath, _ := skins.SaveActiveSkinFile(normPNG)
+	if _, extractedSlim, ok := skins.ExtractSkinDescriptor(cloudSkin.TextureValue); ok {
+		detectedSlim = extractedSlim
+	}
+	dataURI := skins.FileToDataURI(normPNG, "image/png")
+	b.state.SetSkin(dataURI, savedPath, "Облачный скин Vesper", detectedSlim, "Синхронизирован")
+	b.EmitSnapshot()
+}
+
+func (b *BridgeService) syncLocalSkinToCloud() {
+	if !b.account.IsAuthenticated() {
+		return
+	}
+	tok := b.account.SessionToken()
+	nick := b.account.GetNickname()
+	if tok == "" || nick == "" {
+		return
+	}
+	skinPath, _, isSlim := b.state.GetSkinLaunchInfo()
+	var pngBytes []byte
+	if skinPath != "" {
+		pngBytes, _ = os.ReadFile(skinPath)
+	}
+	if len(pngBytes) == 0 {
+		pngBytes, _ = skins.LoadActiveSkinBytes()
+	}
+	if len(pngBytes) == 0 {
+		return
+	}
+
+	if _, err := b.skinRegistry.PublishToCloud(b.account.APIBaseURL(), tok, nick, pngBytes, isSlim); err != nil {
+		b.state.SetSkin("", skinPath, "", isSlim, "Ошибка синхронизации: "+err.Error())
+	} else {
+		_, curURL, _ := b.state.GetSkinLaunchInfo()
+		b.state.SetSkin(curURL, skinPath, "", isSlim, "Синхронизирован с облаком")
+	}
+	b.EmitSnapshot()
+}
+
+func (b *BridgeService) pullCloudSkinForUser(username string) {
+	if strings.TrimSpace(username) == "" {
+		return
+	}
+	entry := b.skinRegistry.GetByUsername(b.account.APIBaseURL(), username)
+	if entry == nil || entry.TextureURL == "" {
+		return
+	}
+	pngBytes, err := b.skinRegistry.DownloadSkinImage(entry.TextureURL)
+	if err != nil || len(pngBytes) == 0 {
+		return
+	}
+	normPNG, detectedSlim, err := skins.NormalizeSkinPNG(pngBytes)
+	if err != nil {
+		return
+	}
+	if entry.IsSlim {
+		detectedSlim = true
+	}
+	savedPath, _ := skins.SaveActiveSkinFile(normPNG)
+	b.state.SetSkin(skins.FileToDataURI(normPNG, "image/png"), savedPath, "Облачный скин Vesper", detectedSlim, "Загружен из облака")
 	b.EmitSnapshot()
 }
 
@@ -133,7 +250,6 @@ func (b *BridgeService) buildVersionCatalog(manifest *minecraft.VersionManifestV
 		catalog = append(catalog, opt)
 	}
 
-	// 1. Mod loaders (Fabric, Forge, NeoForge, OptiFine) for popular releases
 	type loaderSpec struct {
 		prefix   string
 		name     string
@@ -232,13 +348,11 @@ func (b *BridgeService) buildVersionCatalog(manifest *minecraft.VersionManifestV
 	}
 
 	for _, tr := range targetReleases {
-		// Vanilla release
 		addOption(models.VersionOption{
 			Key:         tr.mcVersion,
 			DisplayName: tr.mcVersion + " - Ванильная",
 			Category:    "release",
 		})
-		// Loaders for this release
 		for _, l := range tr.loaders {
 			key := fmt.Sprintf("%s-%s", l.prefix, tr.mcVersion)
 			addOption(models.VersionOption{
@@ -249,20 +363,43 @@ func (b *BridgeService) buildVersionCatalog(manifest *minecraft.VersionManifestV
 		}
 	}
 
-	// 3. If we have a manifest, add other official releases
+	showSnapshot, showBeta, showAlpha := b.state.GetVersionFilters()
 	if manifest != nil && len(manifest.Versions) > 0 {
 		for _, v := range manifest.Versions {
-			if v.Type != "release" {
-				continue
+			switch v.Type {
+			case "release":
+				addOption(models.VersionOption{
+					Key:         v.ID,
+					DisplayName: v.ID + " - Ванильная",
+					Category:    "release",
+				})
+			case "snapshot":
+				if showSnapshot {
+					addOption(models.VersionOption{
+						Key:         v.ID,
+						DisplayName: v.ID + " - Snapshot",
+						Category:    "snapshot",
+					})
+				}
+			case "old_beta":
+				if showBeta {
+					addOption(models.VersionOption{
+						Key:         v.ID,
+						DisplayName: v.ID + " - Beta",
+						Category:    "beta",
+					})
+				}
+			case "old_alpha":
+				if showAlpha {
+					addOption(models.VersionOption{
+						Key:         v.ID,
+						DisplayName: v.ID + " - Alpha",
+						Category:    "alpha",
+					})
+				}
 			}
-			addOption(models.VersionOption{
-				Key:         v.ID,
-				DisplayName: v.ID + " - Ванильная",
-				Category:    "release",
-			})
 		}
 	} else {
-		// Popular releases fallback
 		popularReleases := []string{"1.21.4", "1.21.3", "1.21.1", "1.20.4", "1.20.1", "1.19.4", "1.18.2", "1.16.5", "1.12.2", "1.8.9"}
 		for _, rel := range popularReleases {
 			addOption(models.VersionOption{
@@ -273,7 +410,6 @@ func (b *BridgeService) buildVersionCatalog(manifest *minecraft.VersionManifestV
 		}
 	}
 
-	// 4. Also add any other installed custom versions from ~/.minecraft/versions
 	if entries, err := os.ReadDir(versionsDir); err == nil {
 		for _, e := range entries {
 			name := e.Name()
@@ -294,7 +430,6 @@ func (b *BridgeService) buildVersionCatalog(manifest *minecraft.VersionManifestV
 }
 
 func (b *BridgeService) refreshVersionCatalog() {
-	// Try loading cached manifest immediately for instant rendering
 	cachePath := filepath.Join(platform.GetMinecraftDir(), "version_manifest_v2.json")
 	var initialManifest *minecraft.VersionManifestV2
 	if data, err := os.ReadFile(cachePath); err == nil {
@@ -307,7 +442,6 @@ func (b *BridgeService) refreshVersionCatalog() {
 	catalog := b.buildVersionCatalog(initialManifest)
 	b.state.SetVersionCatalog(catalog)
 
-	// Fetch fresh manifest from Mojang in background if needed
 	go func() {
 		manifest, err := minecraft.FetchMojangManifest()
 		if err == nil && manifest != nil && len(manifest.Versions) > 0 {
@@ -354,7 +488,6 @@ func (b *BridgeService) EmitSnapshot() {
 	wailsRuntime.EventsEmit(b.ctx, "snapshot", snap)
 }
 
-// HandleCommand processes commands sent from the React UI.
 func (b *BridgeService) HandleCommand(command string, payload map[string]any) error {
 	norm := strings.TrimSpace(strings.ToLower(command))
 
@@ -400,89 +533,204 @@ func (b *BridgeService) HandleCommand(command string, payload map[string]any) er
 		openFolderInExplorer(mcDir)
 
 	case "shell.openexternalurl":
-		if url, ok := payload["url"].(string); ok && url != "" {
-			_ = browser.OpenURL(url)
+		if u, ok := payload["url"].(string); ok && u != "" {
+			_ = browser.OpenURL(u)
 		}
+
+	case "account.setmode":
+		mode, _ := payload["mode"].(string)
+		b.state.SetAccountFormMode(mode)
+		b.state.SetSection("account")
+		b.EmitSnapshot()
 
 	case "account.submit":
 		username, _ := payload["username"].(string)
 		password, _ := payload["password"].(string)
 		mode, _ := payload["mode"].(string)
+		username = strings.TrimSpace(username)
 
 		if username == "" {
+			b.state.SetAccountFeedback("Введите никнейм", "", false)
+			b.EmitSnapshot()
 			return nil
 		}
 
-		if mode == "register" && password != "" {
-			go func() {
-				b.state.SetStatus("Регистрация в Vesper...", "", 0, true)
-				b.EmitSnapshot()
-				if err := b.account.Register(username, password); err != nil {
-					b.state.SetStatus(err.Error(), "Проверьте введённые данные.", 0, false)
-				} else {
-					b.state.SetNickname(username)
-					b.state.SetAuth(true, "vesper", username, "")
-					b.state.SetSection("none")
-					b.state.SetStatus("Аккаунт создан: "+username, "Аккаунт Vesper подключен.", 0, false)
-				}
-				b.EmitSnapshot()
-			}()
-		} else if mode == "login" && password != "" {
-			go func() {
-				b.state.SetStatus("Вход в аккаунт Vesper...", "", 0, true)
-				b.EmitSnapshot()
-				if err := b.account.Login(username, password); err != nil {
-					b.state.SetStatus(err.Error(), "Проверьте ник, пароль или доступность сервера.", 0, false)
-				} else {
-					b.state.SetNickname(username)
-					b.state.SetAuth(true, "vesper", username, "")
-					b.state.SetSection("none")
-					b.state.SetStatus("Вход выполнен: "+username, "Аккаунт Vesper подключен.", 0, false)
-				}
-				b.EmitSnapshot()
-			}()
-		} else {
-			// Offline mode
-			b.state.SetNickname(username)
+		if mode == "offline" {
+			b.account.Logout()
+			b.msaAuth.ClearSession()
+			b.msaMu.Lock()
+			b.msaSession = nil
+			b.msaMu.Unlock()
 			b.state.SetAuth(false, "offline", username, "")
+			b.state.SetAccountFeedback("", "", false)
 			b.state.SetSection("none")
 			b.state.SetStatus("Офлайн режим: "+username, "", 0, false)
 			b.EmitSnapshot()
+			return nil
 		}
+
+		if mode == "register" {
+			if password == "" {
+				b.state.SetAccountFeedback("Введите пароль (минимум 6 символов)", "", false)
+				b.EmitSnapshot()
+				return nil
+			}
+			go func() {
+				b.state.SetAccountFeedback("", "Создание аккаунта...", true)
+				b.state.SetStatus("Регистрация в Vesper...", "", 0, true)
+				b.EmitSnapshot()
+
+				if err := b.account.Register(username, password); err != nil {
+					b.state.SetAccountFeedback(err.Error(), "", false)
+					b.state.SetStatus(err.Error(), "", 0, false)
+				} else {
+					b.msaAuth.ClearSession()
+					b.msaMu.Lock()
+					b.msaSession = nil
+					b.msaMu.Unlock()
+					b.state.SetAuth(true, "vesper", username, "")
+					b.state.SetAccountFeedback("", "Аккаунт создан!", false)
+					b.state.SetSection("none")
+					b.state.SetStatus("Аккаунт создан: "+username, "Аккаунт Vesper подключен.", 0, false)
+					go b.syncLocalSkinToCloud()
+				}
+				b.EmitSnapshot()
+			}()
+			return nil
+		}
+
+		// mode == "login" (or default)
+		if password == "" {
+			b.state.SetAccountFeedback("Введите пароль для входа или нажмите «Играть офлайн»", "", false)
+			b.EmitSnapshot()
+			return nil
+		}
+
+		go func() {
+			b.state.SetAccountFeedback("", "Выполняется вход...", true)
+			b.state.SetStatus("Вход в аккаунт Vesper...", "", 0, true)
+			b.EmitSnapshot()
+
+			if err := b.account.Login(username, password); err != nil {
+				b.state.SetAccountFeedback(err.Error(), "", false)
+				b.state.SetStatus(err.Error(), "", 0, false)
+			} else {
+				b.msaAuth.ClearSession()
+				b.msaMu.Lock()
+				b.msaSession = nil
+				b.msaMu.Unlock()
+				b.state.SetAuth(true, "vesper", username, "")
+				b.state.SetAccountFeedback("", "Вход выполнен!", false)
+				b.state.SetSection("none")
+				b.state.SetStatus("Вход выполнен: "+username, "Аккаунт Vesper подключен.", 0, false)
+
+				localPath, _, _ := b.state.GetSkinLaunchInfo()
+				if localPath != "" {
+					go b.syncLocalSkinToCloud()
+				} else {
+					go b.pullCloudSkinForUser(username)
+				}
+			}
+			b.EmitSnapshot()
+		}()
 
 	case "account.logout":
 		b.account.Logout()
-		b.state.SetNickname("")
+		b.msaAuth.ClearSession()
+		b.msaMu.Lock()
+		b.msaSession = nil
+		b.msaMu.Unlock()
 		b.state.SetAuth(false, "offline", "", "")
+		b.state.SetFriends(nil, nil)
+		b.state.SetAccountFeedback("", "", false)
+		b.state.SetMicrosoftDeviceInfo("", "")
 		b.state.SetStatus("Вы вышли из аккаунта", "Сессия сброшена.", 0, false)
 		b.EmitSnapshot()
 
 	case "account.microsoft":
 		go func() {
+			b.state.SetAccountFeedback("", "Запрос кода Microsoft...", true)
+			b.EmitSnapshot()
+
 			dcr, err := b.msaAuth.RequestDeviceCode()
 			if err != nil {
+				b.state.SetAccountFeedback("Ошибка Microsoft: "+err.Error(), "", false)
 				b.state.SetStatus("Ошибка авторизации Microsoft: "+err.Error(), "", 0, false)
 				b.EmitSnapshot()
 				return
 			}
 
-			_ = browser.OpenURL(dcr.VerificationURI)
-			b.state.SetStatus(fmt.Sprintf("Код: %s (открыт браузер)", dcr.UserCode), "", 0, true)
+			b.state.SetMicrosoftDeviceInfo(dcr.UserCode, dcr.VerificationURI)
+			b.state.SetAccountFeedback("", fmt.Sprintf("Код Microsoft: %s — введите его в открывшемся окне браузера", dcr.UserCode), true)
+			b.state.SetStatus(fmt.Sprintf("Код Microsoft: %s (открыт браузер)", dcr.UserCode), "", 0, true)
 			b.EmitSnapshot()
+			_ = browser.OpenURL(dcr.VerificationURI)
 
 			ctxTimeout, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 			defer cancel()
 
 			sess, err := b.msaAuth.PollAndAuthenticate(ctxTimeout, dcr)
+			b.state.SetMicrosoftDeviceInfo("", "")
 			if err != nil {
+				b.state.SetAccountFeedback("Вход через Microsoft не завершён: "+err.Error(), "", false)
 				b.state.SetStatus("Microsoft вход не удался: "+err.Error(), "", 0, false)
 			} else {
-				b.state.SetNickname(sess.Username)
-				b.state.SetAuth(true, "microsoft", sess.Username, sess.SkinURL)
+				b.account.Logout()
+				b.msaMu.Lock()
+				b.msaSession = sess
+				b.msaMu.Unlock()
+				b.state.SetAuth(true, "microsoft", sess.Username, "")
+				b.state.SetAccountFeedback("", "Аккаунт Microsoft подключён!", false)
+				if sess.SkinURL != "" {
+					b.state.SetSkin(sess.SkinURL, "", "Скин Microsoft", false, "")
+				}
 				b.state.SetSection("none")
 				b.state.SetStatus(fmt.Sprintf("Добро пожаловать, %s!", sess.Username), "", 0, false)
 			}
 			b.EmitSnapshot()
+		}()
+
+	case "account.selectrecentusername":
+		if u, ok := payload["username"].(string); ok && u != "" {
+			b.state.SetNickname(u)
+			b.EmitSnapshot()
+		}
+
+	case "account.pickavatar":
+		go func() {
+			if b.ctx == nil {
+				return
+			}
+			filePath, err := wailsRuntime.OpenFileDialog(b.ctx, wailsRuntime.OpenDialogOptions{
+				Title: "Выберите аватар (*.png, *.jpg, *.webp)",
+				Filters: []wailsRuntime.FileFilter{
+					{DisplayName: "Изображение (*.png;*.jpg;*.jpeg;*.webp)", Pattern: "*.png;*.jpg;*.jpeg;*.webp"},
+				},
+			})
+			if err != nil || filePath == "" {
+				return
+			}
+			avatarBytes, contentType, prepErr := prepareAvatarBytes(filePath)
+			if prepErr != nil {
+				b.state.SetAccountFeedback(prepErr.Error(), "", false)
+				b.EmitSnapshot()
+				return
+			}
+
+			dataURI := fmt.Sprintf("data:%s;base64,%s", contentType, base64.StdEncoding.EncodeToString(avatarBytes))
+			b.state.SetAuth(b.state.HasAccount, b.state.AccountType, b.state.Nickname, dataURI)
+			b.state.SetAccountFeedback("", "Аватар обновлён", false)
+			b.EmitSnapshot()
+
+			if b.account.IsAuthenticated() {
+				if remoteURL, upErr := b.account.UploadAvatar(avatarBytes, contentType); upErr != nil {
+					b.state.SetAccountFeedback("Аватар сохранён локально, но не загружен в облако: "+upErr.Error(), "", false)
+				} else if remoteURL != "" {
+					b.state.SetAuth(true, "vesper", b.state.Nickname, remoteURL)
+					b.state.SetAccountFeedback("", "Аватар синхронизирован с облаком", false)
+				}
+				b.EmitSnapshot()
+			}
 		}()
 
 	case "shell.opensection":
@@ -521,11 +769,10 @@ func (b *BridgeService) HandleCommand(command string, payload map[string]any) er
 	case "settings.settoggle":
 		field, _ := payload["field"].(string)
 		val, _ := payload["value"].(bool)
-		switch field {
-		case "autoMinimizeOnLaunch", "autoCloseOnLaunch":
-			b.state.AutoClose = val
+		b.state.SetToggle(field, val)
+		if field == "showSnapshotVersions" || field == "showBetaVersions" || field == "showAlphaVersions" {
+			b.refreshVersionCatalog()
 		}
-		b.state.Save()
 		b.EmitSnapshot()
 
 	case "settings.settext":
@@ -571,39 +818,87 @@ func (b *BridgeService) HandleCommand(command string, payload map[string]any) er
 					{DisplayName: "Изображение скина (*.png)", Pattern: "*.png"},
 				},
 			})
-			if err == nil && filePath != "" {
-				b.state.CurrentSkinUrl = filePath
-				b.state.Save()
+			if err != nil || filePath == "" {
+				return
+			}
+			raw, err := os.ReadFile(filePath)
+			if err != nil {
+				b.state.SetStatus("Не удалось прочитать файл скина", "", 0, false)
 				b.EmitSnapshot()
+				return
+			}
+			normPNG, detectedSlim, valErr := skins.NormalizeSkinPNG(raw)
+			if valErr != nil {
+				b.state.SetSkin("", "", "", false, valErr.Error())
+				b.state.SetStatus(valErr.Error(), "", 0, false)
+				b.EmitSnapshot()
+				return
+			}
+			savedPath, saveErr := skins.SaveActiveSkinFile(normPNG)
+			if saveErr != nil {
+				b.state.SetStatus("Ошибка сохранения скина: "+saveErr.Error(), "", 0, false)
+				b.EmitSnapshot()
+				return
+			}
+			dataURI := skins.FileToDataURI(normPNG, "image/png")
+			label := filepath.Base(filePath)
+			syncMsg := "Сохранён локально"
+			if b.account.IsAuthenticated() {
+				syncMsg = "Синхронизация с облаком..."
+			}
+			b.state.SetSkin(dataURI, savedPath, label, detectedSlim, syncMsg)
+			b.EmitSnapshot()
+
+			if b.account.IsAuthenticated() {
+				go b.syncLocalSkinToCloud()
 			}
 		}()
 
 	case "skin.openfolder":
-		skinsDir := filepath.Join(platform.GetMinecraftDir(), "skins")
+		skinsDir := filepath.Join(platform.GetVesperConfigDir(), "skins")
 		_ = os.MkdirAll(skinsDir, 0755)
 		openFolderInExplorer(skinsDir)
 
 	case "skin.clear":
-		b.state.CurrentSkinUrl = "/assets/steve.png"
-		b.state.Save()
+		skins.RemoveActiveSkinFile()
+		b.state.SetSkin("/assets/steve.png", "", "Стандартный Steve", false, "")
 		b.EmitSnapshot()
+		if b.account.IsAuthenticated() {
+			go func() {
+				_ = b.skinRegistry.RemoveFromCloud(b.account.APIBaseURL(), b.account.SessionToken(), b.account.GetNickname())
+			}()
+		}
 
 	case "skin.setmodel":
 		if m, ok := payload["modelId"].(string); ok && m != "" {
-			b.state.SkinModel = m
-			b.state.Save()
+			b.state.SetSkinModel(m)
 			b.EmitSnapshot()
+			if b.account.IsAuthenticated() {
+				go b.syncLocalSkinToCloud()
+			}
 		}
 
 	case "skin.selectfile":
 		if fn, ok := payload["fileName"].(string); ok && fn != "" {
-			b.state.CurrentSkinUrl = fn
-			b.state.Save()
-			b.EmitSnapshot()
+			if raw, err := os.ReadFile(fn); err == nil {
+				if normPNG, detectedSlim, valErr := skins.NormalizeSkinPNG(raw); valErr == nil {
+					if savedPath, saveErr := skins.SaveActiveSkinFile(normPNG); saveErr == nil {
+						b.state.SetSkin(skins.FileToDataURI(normPNG, "image/png"), savedPath, filepath.Base(fn), detectedSlim, "")
+						b.EmitSnapshot()
+						if b.account.IsAuthenticated() {
+							go b.syncLocalSkinToCloud()
+						}
+						return nil
+					}
+				}
+			}
 		}
 
 	case "background.openfolder":
-		openFolderInExplorer(platform.GetMinecraftDir())
+		bgDir := filepath.Join(platform.GetVesperConfigDir(), "backgrounds")
+		_ = os.MkdirAll(bgDir, 0755)
+		openFolderInExplorer(bgDir)
+		b.EmitSnapshot()
 
 	case "background.reset":
 		b.state.SetBackground("/assets/bg-day.png")
@@ -611,51 +906,59 @@ func (b *BridgeService) HandleCommand(command string, payload map[string]any) er
 
 	case "background.setpreset":
 		if fn, ok := payload["fileName"].(string); ok && fn != "" {
-			b.state.SetBackground("/assets/" + fn)
+			if strings.HasPrefix(fn, "custom:") {
+				customName := strings.TrimPrefix(fn, "custom:")
+				b.state.SetBackground("/launcher-file/backgrounds/" + customName)
+			} else {
+				b.state.SetBackground("/assets/" + fn)
+			}
 			b.EmitSnapshot()
 		}
-
-	case "account.setmode":
-		b.state.SetSection("account")
-		b.EmitSnapshot()
-
-	case "account.selectrecentusername":
-		if u, ok := payload["username"].(string); ok && u != "" {
-			b.state.SetNickname(u)
-			b.EmitSnapshot()
-		}
-
-	case "account.pickavatar":
-		go func() {
-			if b.ctx == nil {
-				return
-			}
-			filePath, err := wailsRuntime.OpenFileDialog(b.ctx, wailsRuntime.OpenDialogOptions{
-				Title: "Выберите аватар (*.png, *.jpg)",
-				Filters: []wailsRuntime.FileFilter{
-					{DisplayName: "Изображение (*.png;*.jpg;*.webp)", Pattern: "*.png;*.jpg;*.jpeg;*.webp"},
-				},
-			})
-			if err == nil && filePath != "" {
-				b.state.AvatarUrl = filePath
-				b.state.Save()
-				b.EmitSnapshot()
-			}
-		}()
 
 	case "friends.setnickname":
-		// Friend search/draft
-		b.EmitSnapshot()
+		val, _ := payload["value"].(string)
+		b.state.SetFriendNicknameInput(val)
 
 	case "friends.add":
-		b.state.SetStatus("Запрос в друзья отправлен", "", 0, false)
-		b.EmitSnapshot()
+		target, _ := payload["username"].(string)
+		if strings.TrimSpace(target) == "" {
+			target = b.state.FriendNicknameInput
+		}
+		go func(nick string) {
+			b.state.SetFriendsError("")
+			if err := b.account.SendFriendRequest(nick); err != nil {
+				b.state.SetFriendsError(err.Error())
+				b.state.SetStatus(err.Error(), "", 0, false)
+			} else {
+				b.state.SetFriendNicknameInput("")
+				b.state.SetFriendsError("")
+				b.state.SetStatus("Запрос в друзья отправлен: "+nick, "", 0, false)
+			}
+			b.EmitSnapshot()
+		}(target)
 
 	case "friends.respond":
-		b.EmitSnapshot()
+		reqID, _ := payload["requestId"].(string)
+		action, _ := payload["action"].(string)
+		go func() {
+			if err := b.account.RespondFriendRequest(reqID, action); err != nil {
+				b.state.SetFriendsError(err.Error())
+			} else {
+				b.state.SetFriendsError("")
+			}
+			b.EmitSnapshot()
+		}()
 
 	case "friends.remove":
-		b.EmitSnapshot()
+		target, _ := payload["username"].(string)
+		go func() {
+			if err := b.account.RemoveFriend(target); err != nil {
+				b.state.SetFriendsError(err.Error())
+			} else {
+				b.state.SetFriendsError("")
+			}
+			b.EmitSnapshot()
+		}()
 
 	case "mods.installversion":
 		projectId, _ := payload["projectId"].(string)
@@ -696,7 +999,6 @@ func (b *BridgeService) HandleCommand(command string, payload map[string]any) er
 					return
 				}
 
-				// Not installed: resolve best version and download
 				b.state.StatusText = fmt.Sprintf("Поиск версии для %s...", pid)
 				b.EmitSnapshot()
 
@@ -767,17 +1069,67 @@ func (b *BridgeService) HandleCommand(command string, payload map[string]any) er
 			}()
 		}
 
-	case "mods.togglefavorite":
+	case "mods.togglefavorite", "mods.setselectedprojects", "client.uiready":
 		b.EmitSnapshot()
 
-	case "mods.setselectedprojects":
-		b.EmitSnapshot()
-
-	case "client.uiready":
-		b.EmitSnapshot()
+	case "updates.check":
+		go func() {
+			if up, err := b.updaterSvc.CheckUpdate(); err == nil && up != nil {
+				b.state.SetUpdates(*up)
+				if news := b.updaterSvc.CachedNews(); len(news) > 0 {
+					b.state.SetNews(news)
+				}
+				b.EmitSnapshot()
+			}
+		}()
 
 	case "updates.install":
-		_ = browser.OpenURL("https://github.com/wertyy111/Updates-Vesper/releases/latest")
+		go func() {
+			up := b.state.Updates
+			up.IsInstalling = true
+			up.ProgressPercent = 0
+			up.ErrorMessage = nil
+			b.state.SetUpdates(up)
+			b.EmitSnapshot()
+
+			applied, openURL, err := b.updaterSvc.DownloadAndApplyUpdate(up, func(pct int) {
+				cur := b.state.Updates
+				cur.IsInstalling = true
+				cur.ProgressPercent = pct
+				b.state.SetUpdates(cur)
+				b.EmitSnapshot()
+			})
+
+			cur := b.state.Updates
+			cur.IsInstalling = false
+			if err != nil {
+				msg := err.Error()
+				cur.ErrorMessage = &msg
+				b.state.SetUpdates(cur)
+				b.EmitSnapshot()
+				if openURL != "" {
+					_ = browser.OpenURL(openURL)
+				}
+				return
+			}
+
+			if applied {
+				cur.ProgressPercent = 100
+				cur.IsAvailable = false
+				b.state.SetUpdates(cur)
+				b.state.SetStatus("Обновление установлено! Перезапустите лаунчер.", "", 0, false)
+				b.EmitSnapshot()
+				return
+			}
+
+			b.state.SetUpdates(cur)
+			b.EmitSnapshot()
+			if openURL != "" {
+				_ = browser.OpenURL(openURL)
+			} else {
+				_ = browser.OpenURL(b.updaterSvc.ReleasesPageURL())
+			}
+		}()
 
 	case "settings.update":
 		if mem, ok := payload["javaMemoryMb"].(float64); ok && mem > 0 {
@@ -813,14 +1165,6 @@ func (b *BridgeService) HandleCommand(command string, payload map[string]any) er
 			b.searchMods(b.state.SearchQuery, b.state.SelectedCategory, prov)
 		}
 
-	case "updates.check":
-		go func() {
-			if up, err := b.updaterSvc.CheckUpdate(); err == nil && up != nil {
-				b.state.SetUpdates(*up)
-				b.EmitSnapshot()
-			}
-		}()
-
 	case "main.launch":
 		b.handleLaunch()
 
@@ -841,6 +1185,59 @@ func (b *BridgeService) HandleCommand(command string, payload map[string]any) er
 	return nil
 }
 
+func prepareAvatarBytes(filePath string) ([]byte, string, error) {
+	raw, err := os.ReadFile(filePath)
+	if err != nil {
+		return nil, "", fmt.Errorf("не удалось прочитать файл аватара")
+	}
+	if len(raw) == 0 {
+		return nil, "", fmt.Errorf("файл аватара пуст")
+	}
+
+	ct := http.DetectContentType(raw)
+	if len(raw) <= 256*1024 && (ct == "image/png" || ct == "image/jpeg" || ct == "image/webp") {
+		return raw, ct, nil
+	}
+
+	// Decode and downscale PNG/JPEG/GIF to <= 160x160 PNG to guarantee <= 256KB
+	img, _, decErr := image.Decode(bytes.NewReader(raw))
+	if decErr != nil {
+		return nil, "", fmt.Errorf("файл превышает 256 КБ или имеет неподдерживаемый формат")
+	}
+
+	bounds := img.Bounds()
+	w, h := bounds.Dx(), bounds.Dy()
+	maxSide := 160
+	if w > maxSide || h > maxSide {
+		var nw, nh int
+		if w >= h {
+			nw = maxSide
+			nh = max(1, h*maxSide/w)
+		} else {
+			nh = maxSide
+			nw = max(1, w*maxSide/h)
+		}
+		dst := image.NewRGBA(image.Rect(0, 0, nw, nh))
+		for y := 0; y < nh; y++ {
+			sy := bounds.Min.Y + y*h/nh
+			for x := 0; x < nw; x++ {
+				sx := bounds.Min.X + x*w/nw
+				dst.Set(x, y, img.At(sx, sy))
+			}
+		}
+		img = dst
+	}
+
+	var out bytes.Buffer
+	if err := png.Encode(&out, img); err != nil {
+		return nil, "", fmt.Errorf("не удалось сжать аватар")
+	}
+	if out.Len() > 256*1024 {
+		return nil, "", fmt.Errorf("аватар слишком большой даже после сжатия")
+	}
+	return out.Bytes(), "image/png", nil
+}
+
 func (b *BridgeService) handleLaunch() {
 	b.state.SetBusy(true)
 	isInstalled := b.state.IsVersionInstalled(b.state.SelectedVersion)
@@ -856,13 +1253,44 @@ func (b *BridgeService) handleLaunch() {
 		if nick == "" {
 			nick = "Player"
 		}
+
+		b.msaMu.RLock()
+		msaSess := b.msaSession
+		b.msaMu.RUnlock()
+
+		accType := b.state.AccountType
+		if accType == "microsoft" && msaSess != nil {
+			if refreshed, err := b.msaAuth.RefreshSession(msaSess); err == nil && refreshed != nil {
+				b.msaMu.Lock()
+				b.msaSession = refreshed
+				b.msaMu.Unlock()
+				msaSess = refreshed
+			}
+		}
+
+		skinPath, skinURL, isSlim := b.state.GetSkinLaunchInfo()
+		var skinPNG []byte
+		if skinPath != "" {
+			skinPNG, _ = os.ReadFile(skinPath)
+		}
+		if len(skinPNG) == 0 && skinURL != "" && skinURL != "/assets/steve.png" && !strings.HasPrefix(skinURL, "http") {
+			skinPNG, _ = skins.LoadActiveSkinBytes()
+		}
+
 		opts := minecraft.LaunchOptions{
-			VersionID:       b.state.SelectedVersion,
-			Nickname:        nick,
-			MemoryMb:        b.state.JavaMemoryMb,
-			JavaRuntimeMode: b.state.JavaRuntimeMode,
-			CustomJava:      b.state.JavaPath,
-			CustomJvm:       b.state.JvmArgs,
+			VersionID:        b.state.SelectedVersion,
+			Nickname:         nick,
+			AccountType:      accType,
+			MicrosoftSession: msaSess,
+			SkinPNG:          skinPNG,
+			SkinURL:          skinURL,
+			SkinIsSlim:       isSlim,
+			SkinRegistry:     b.skinRegistry,
+			CloudAPIBaseURL:  b.account.APIBaseURL(),
+			MemoryMb:         b.state.EffectiveMemoryMb(),
+			JavaRuntimeMode:  b.state.JavaRuntimeMode,
+			CustomJava:       b.state.JavaPath,
+			CustomJvm:        b.state.JvmArgs,
 			OnProgress: func(percent float64, message string) {
 				if isInstalled {
 					b.state.SetStatus("Загрузка...", message, percent, false)
@@ -876,6 +1304,14 @@ func (b *BridgeService) handleLaunch() {
 				b.state.SetGameRunning(true)
 				b.refreshVersionCatalog()
 				b.EmitSnapshot()
+				go b.account.PingPresence(context.Background(), "in_game", b.state.SelectedVersion, b.state.SelectedVersion)
+				if b.ctx != nil {
+					if b.state.AutoClose {
+						wailsRuntime.Quit(b.ctx)
+					} else if b.state.AutoMinimizeOnLaunch {
+						wailsRuntime.WindowMinimise(b.ctx)
+					}
+				}
 			},
 			OnGameFinish: func(exitCode int) {
 				b.state.SetGameRunning(false)
@@ -887,6 +1323,11 @@ func (b *BridgeService) handleLaunch() {
 				}
 				b.refreshVersionCatalog()
 				b.EmitSnapshot()
+				go b.account.PingPresence(context.Background(), "launcher", "", "")
+				if b.ctx != nil && b.state.RestoreAfterGameExit && !b.state.AutoClose {
+					wailsRuntime.WindowUnminimise(b.ctx)
+					wailsRuntime.Show(b.ctx)
+				}
 			},
 		}
 
@@ -1015,13 +1456,11 @@ func (b *BridgeService) deleteMinecraftVersion(key string) {
 		return
 	}
 
-	// 1. Direct folder match
 	exactPath := filepath.Join(versionsDir, key)
 	if _, err := os.Stat(exactPath); err == nil {
 		_ = os.RemoveAll(exactPath)
 	}
 
-	// 2. Scan for case-insensitive matches and modloader naming variations
 	entries, err := os.ReadDir(versionsDir)
 	if err == nil {
 		for _, e := range entries {

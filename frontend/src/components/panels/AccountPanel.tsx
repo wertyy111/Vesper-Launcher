@@ -4,28 +4,45 @@ import { AvatarImage } from '../common/AvatarImage';
 import { PanelHeader } from '../common/PanelHeader';
 
 const accountText = {
-  title: '\u0410\u043a\u043a\u0430\u0443\u043d\u0442 Vesper',
-  noAccount: '\u0411\u0435\u0437 \u0430\u043a\u043a\u0430\u0443\u043d\u0442\u0430',
-  cloudActive: '\u041e\u0431\u043b\u0430\u0447\u043d\u0430\u044f \u0441\u0435\u0441\u0441\u0438\u044f \u0430\u043a\u0442\u0438\u0432\u043d\u0430.',
-  sessionInactive: '\u0421\u0435\u0441\u0441\u0438\u044f \u043d\u0435 \u0430\u043a\u0442\u0438\u0432\u043d\u0430.',
-  changeAvatar: '\u0421\u043c\u0435\u043d\u0438\u0442\u044c \u0430\u0432\u0430\u0442\u0430\u0440',
-  editProfile: '\u0418\u0437\u043c\u0435\u043d\u0438\u0442\u044c \u043f\u0440\u043e\u0444\u0438\u043b\u044c',
-  logout: '\u0412\u044b\u0439\u0442\u0438',
-  login: '\u0412\u0445\u043e\u0434',
-  register: '\u0420\u0435\u0433\u0438\u0441\u0442\u0440\u0430\u0446\u0438\u044f',
-  nickname: '\u041d\u0438\u043a',
-  enterNickname: '\u0412\u0432\u0435\u0434\u0438\u0442\u0435 \u043d\u0438\u043a',
-  password: '\u041f\u0430\u0440\u043e\u043b\u044c',
-  enterPassword: '\u0412\u0432\u0435\u0434\u0438\u0442\u0435 \u043f\u0430\u0440\u043e\u043b\u044c',
-  createAccount: '\u0421\u043e\u0437\u0434\u0430\u0442\u044c \u0430\u043a\u043a\u0430\u0443\u043d\u0442',
-  signIn: '\u0412\u043e\u0439\u0442\u0438',
+  title: 'Аккаунт Vesper',
+  noAccount: 'Без аккаунта',
+  cloudActive: 'Облачная сессия активна.',
+  sessionInactive: 'Сессия не активна.',
+  changeAvatar: 'Сменить аватар',
+  editProfile: 'Сменить аккаунт',
+  logout: 'Выйти',
+  login: 'Вход',
+  register: 'Регистрация',
+  nickname: 'Ник',
+  enterNickname: 'Введите ник (3–16 символов)',
+  password: 'Пароль',
+  enterPassword: 'Введите пароль',
+  createAccount: 'Создать аккаунт',
+  signIn: 'Войти',
+  offlinePlay: 'Играть офлайн',
+  microsoftSignIn: 'Войти через Microsoft',
 };
 
 export function AccountPanel({ launcher, accountForm, setAccountForm, setAccountDirty, submitAccount }: PanelRenderProps) {
   const account = launcher.account;
   const recentUsernames = (account.recentUsernames ?? []) as string[];
-  const modes = ['login', 'register'] as const;
   const nickname = String(account.currentNickname || '').trim();
+  const statusError = String(account.statusError || '').trim();
+  const statusMessage = String(account.statusMessage || '').trim();
+  const isSubmitting = Boolean(account.isSubmitting);
+  const msaCode = String(account.microsoftDeviceCode || '').trim();
+  const msaUri = String(account.microsoftVerificationUri || '').trim();
+
+  const submitOffline = () => {
+    const targetNick = String(accountForm.username || '').trim();
+    setAccountDirty(false);
+    photinoBridge.sendCommand('account.submit', {
+      mode: 'offline',
+      username: targetNick,
+      password: '',
+    });
+    setAccountForm((prev: any) => ({ ...prev, password: '' }));
+  };
 
   return (
     <>
@@ -40,45 +57,110 @@ export function AccountPanel({ launcher, accountForm, setAccountForm, setAccount
         />
         <div>
           <h3>{nickname || accountText.noAccount}</h3>
-          <p>{account.hasAuthenticatedSession ? accountText.cloudActive : accountText.sessionInactive}</p>
+          <p>{account.hasAuthenticatedSession ? String(account.accountStateText || accountText.cloudActive) : accountText.sessionInactive}</p>
         </div>
       </div>
 
+      {statusError ? (
+        <div
+          role="alert"
+          style={{
+            marginBottom: '12px',
+            padding: '10px 14px',
+            borderRadius: '14px',
+            background: 'rgba(229, 57, 53, 0.18)',
+            border: '1px solid rgba(255, 110, 110, 0.4)',
+            color: '#ffd6d6',
+            fontSize: '12px',
+            lineHeight: 1.4,
+          }}
+        >
+          {statusError}
+        </div>
+      ) : null}
+
+      {!statusError && statusMessage ? (
+        <div
+          style={{
+            marginBottom: '12px',
+            padding: '10px 14px',
+            borderRadius: '14px',
+            background: 'rgba(120, 195, 255, 0.14)',
+            border: '1px solid rgba(155, 215, 255, 0.3)',
+            color: '#e2f2ff',
+            fontSize: '12px',
+            lineHeight: 1.4,
+          }}
+        >
+          <div>{statusMessage}</div>
+          {msaCode ? (
+            <div style={{ marginTop: '6px', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <strong style={{ letterSpacing: '1.5px', fontSize: '14px', color: '#fff' }}>{msaCode}</strong>
+              {msaUri ? (
+                <button
+                  type="button"
+                  className="chip-button"
+                  onClick={() => photinoBridge.sendCommand('shell.openexternalurl', { url: msaUri })}
+                >
+                  Открыть ссылку
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
       {account.mode === 'summary' ? (
         <div className="stack-layout account-panel-v2">
-          <button className="primary-button" onClick={() => photinoBridge.sendCommand('account.pickAvatar')} type="button">
-            {account.canChangeAvatar ? accountText.changeAvatar : accountText.editProfile}
-          </button>
+          {account.canChangeAvatar ? (
+            <button className="primary-button" onClick={() => photinoBridge.sendCommand('account.pickAvatar')} type="button">
+              {accountText.changeAvatar}
+            </button>
+          ) : null}
           <button className="danger-button" onClick={() => photinoBridge.sendCommand('account.logout')} type="button">
             {accountText.logout}
           </button>
-          <div className="chip-group">
-            {recentUsernames.map((username) => (
-              <button
-                key={username}
-                className="chip-button"
-                onClick={() => photinoBridge.sendCommand('account.selectRecentUsername', { username })}
-                type="button"
-              >
-                {username}
-              </button>
-            ))}
-          </div>
+          {recentUsernames.length > 0 ? (
+            <div className="chip-group">
+              {recentUsernames.map((username) => (
+                <button
+                  key={username}
+                  className="chip-button"
+                  onClick={() => photinoBridge.sendCommand('account.selectRecentUsername', { username })}
+                  type="button"
+                >
+                  {username}
+                </button>
+              ))}
+            </div>
+          ) : null}
         </div>
       ) : (
         <div className="stack-layout account-panel-v2">
           <div className={`account-segmented-toggle left-liquid-glass-button settings-liquid-glass-button ${accountForm.mode === 'login' ? 'is-left-active' : 'is-right-active'}`} role="group">
             <span className="settings-liquid-glass-layer liquid-glass-layer" aria-hidden="true" />
-            <button className={accountForm.mode === 'login' ? 'active left-liquid-glass-content' : 'left-liquid-glass-content'} onClick={() => {
-              setAccountDirty(false);
-              setAccountForm((previous: any) => ({ ...previous, mode: 'login', password: '' }));
-              photinoBridge.sendCommand('account.setMode', { mode: 'login' });
-            }} type="button">{accountText.login}</button>
-            <button className={accountForm.mode === 'register' ? 'active left-liquid-glass-content' : 'left-liquid-glass-content'} onClick={() => {
-              setAccountDirty(false);
-              setAccountForm((previous: any) => ({ ...previous, mode: 'register', password: '' }));
-              photinoBridge.sendCommand('account.setMode', { mode: 'register' });
-            }} type="button">{accountText.register}</button>
+            <button
+              className={accountForm.mode === 'login' ? 'active left-liquid-glass-content' : 'left-liquid-glass-content'}
+              onClick={() => {
+                setAccountDirty(false);
+                setAccountForm((previous: any) => ({ ...previous, mode: 'login', password: '' }));
+                photinoBridge.sendCommand('account.setMode', { mode: 'login' });
+              }}
+              type="button"
+            >
+              {accountText.login}
+            </button>
+            <button
+              className={accountForm.mode === 'register' ? 'active left-liquid-glass-content' : 'left-liquid-glass-content'}
+              onClick={() => {
+                setAccountDirty(false);
+                setAccountForm((previous: any) => ({ ...previous, mode: 'register', password: '' }));
+                photinoBridge.sendCommand('account.setMode', { mode: 'register' });
+              }}
+              type="button"
+            >
+              {accountText.register}
+            </button>
           </div>
 
           <label className="field-label">
@@ -94,6 +176,11 @@ export function AccountPanel({ launcher, accountForm, setAccountForm, setAccount
               onChange={(event) => {
                 setAccountDirty(true);
                 setAccountForm((previous: any) => ({ ...previous, username: event.target.value }));
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  submitAccount();
+                }
               }}
               placeholder={accountText.enterNickname}
             />
@@ -111,6 +198,11 @@ export function AccountPanel({ launcher, accountForm, setAccountForm, setAccount
                 setAccountDirty(true);
                 setAccountForm((previous: any) => ({ ...previous, password: event.target.value }));
               }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  submitAccount();
+                }
+              }}
               placeholder={accountText.enterPassword}
             />
           </label>
@@ -120,32 +212,55 @@ export function AccountPanel({ launcher, accountForm, setAccountForm, setAccount
             return (
               <button
                 className="primary-button"
+                disabled={isSubmitting}
                 onClick={submitAccount}
                 type="button"
               >
-                {label}
+                {isSubmitting ? 'Подождите...' : label}
               </button>
             );
           })()}
 
-          <div className="chip-group">
-            {recentUsernames.map((username) => (
-              <button
-                key={username}
-                className="chip-button"
-                onClick={() => {
-                  setAccountDirty(true);
-                  setAccountForm((previous: any) => ({ ...previous, username }));
-                }}
-                type="button"
-              >
-                {username}
-              </button>
-            ))}
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            <button
+              className="subtle-button"
+              style={{ flex: 1 }}
+              disabled={isSubmitting}
+              onClick={submitOffline}
+              type="button"
+            >
+              {accountText.offlinePlay}
+            </button>
+            <button
+              className="subtle-button"
+              style={{ flex: 1 }}
+              disabled={isSubmitting}
+              onClick={() => photinoBridge.sendCommand('account.microsoft')}
+              type="button"
+            >
+              {accountText.microsoftSignIn}
+            </button>
           </div>
+
+          {recentUsernames.length > 0 ? (
+            <div className="chip-group">
+              {recentUsernames.map((username) => (
+                <button
+                  key={username}
+                  className="chip-button"
+                  onClick={() => {
+                    setAccountDirty(true);
+                    setAccountForm((previous: any) => ({ ...previous, username }));
+                  }}
+                  type="button"
+                >
+                  {username}
+                </button>
+              ))}
+            </div>
+          ) : null}
         </div>
       )}
     </>
   );
 }
-

@@ -15,6 +15,10 @@ import "C"
 
 import (
 	"embed"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/logger"
@@ -24,11 +28,44 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options/mac"
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
 
+	"vesper-launcher/internal/platform"
 	"vesper-launcher/internal/state"
 )
 
 //go:embed all:frontend/dist
 var assets embed.FS
+
+func newLocalAssetHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		const prefix = "/launcher-file/"
+		if !strings.HasPrefix(r.URL.Path, prefix) {
+			http.NotFound(w, r)
+			return
+		}
+		rel := strings.TrimPrefix(r.URL.Path, prefix)
+		cleanRel := filepath.Clean(filepath.FromSlash(rel))
+		if cleanRel == "." || strings.HasPrefix(cleanRel, "..") || filepath.IsAbs(cleanRel) {
+			http.NotFound(w, r)
+			return
+		}
+
+		// Allow only backgrounds/ and skins/ inside Vesper config dir
+		if !strings.HasPrefix(cleanRel, "backgrounds"+string(filepath.Separator)) &&
+			!strings.HasPrefix(cleanRel, "skins"+string(filepath.Separator)) {
+			http.NotFound(w, r)
+			return
+		}
+
+		fullPath := filepath.Join(platform.GetVesperConfigDir(), cleanRel)
+		info, err := os.Stat(fullPath)
+		if err != nil || info.IsDir() {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		http.ServeFile(w, r, fullPath)
+	})
+}
 
 func main() {
 	app := NewApp()
@@ -61,7 +98,8 @@ func main() {
 		BackgroundColour:  &options.RGBA{R: 10, G: 17, B: 24, A: 255},
 		LogLevel:          logger.ERROR,
 		AssetServer: &assetserver.Options{
-			Assets: assets,
+			Assets:  assets,
+			Handler: newLocalAssetHandler(),
 		},
 		OnStartup:  app.startup,
 		OnDomReady: app.domReady,

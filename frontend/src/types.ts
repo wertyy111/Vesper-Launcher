@@ -20,6 +20,7 @@ export interface LauncherSnapshot {
   notificationsCount: number;
   notifications?: Array<Record<string, any>>;
   updates?: Record<string, any>;
+  news?: Array<Record<string, any>>;
   theme: Record<string, any>;
   main: Record<string, any>;
   account: Record<string, any>;

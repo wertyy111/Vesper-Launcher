@@ -1,0 +1,24 @@
+name = "vesper-account-api"
+account_id = "95bb2a4be8c8be910a5dbf95d43ab35b"
+main = "src/index.js"
+compatibility_date = "2026-03-29"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+
+[vars]
+ACCOUNT_STORE_MODE = "d1"
+PUBLIC_API_BASE_URL = "https://vesper-account-api.vesper-account-api.workers.dev"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "vesper-account-db"
+database_id = "f0a51b2e-2418-4c7d-a8eb-7f2b18dbb4f7"
+migrations_dir = "migrations"
+
+[[durable_objects.bindings]]
+name = "RELAY_CONNECTIONS"
+class_name = "RelayConnectionDurableObject"
+
+[[migrations]]
+tag = "relay-v1"
+new_sqlite_classes = ["RelayConnectionDurableObject"]

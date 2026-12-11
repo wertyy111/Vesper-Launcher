@@ -35,35 +35,38 @@ export function NotificationsPanel({ launcher }: PanelRenderProps) {
             <p className="friends-empty-copy">{notificationText.empty}</p>
           ) : null}
 
-          {incomingRequests.map((request) => (
-            <article key={String(request.requestId)} className="notification-card">
+          {incomingRequests.map((request) => {
+            const requestId = String(request.requestId ?? request.id ?? '');
+            return (
+            <article key={requestId} className="notification-card">
               <div className="wpf-friend-avatar">
                 <AvatarImage url={request.avatarUrl} placeholder={request.avatarPlaceholder} alt={String(request.username)} />
               </div>
 
               <div className="wpf-friend-info">
                 <strong>{request.username}</strong>
-                <p>{request.subtitleText}</p>
+                <p>{request.subtitleText || 'Запрос в друзья'}</p>
               </div>
 
               <div className="wpf-friend-actions">
                 <button
                   className="subtle-button compact"
-                  onClick={() => photinoBridge.sendCommand('friends.respond', { requestId: request.requestId, action: 'accept' })}
+                  onClick={() => photinoBridge.sendCommand('friends.respond', { requestId, action: 'accept' })}
                   type="button"
                 >
                   {notificationText.accept}
                 </button>
                 <button
                   className="danger-button compact"
-                  onClick={() => photinoBridge.sendCommand('friends.respond', { requestId: request.requestId, action: 'decline' })}
+                  onClick={() => photinoBridge.sendCommand('friends.respond', { requestId, action: 'decline' })}
                   type="button"
                 >
                   {notificationText.decline}
                 </button>
               </div>
             </article>
-          ))}
+            );
+          })}
         </div>
       </section>
     </div>

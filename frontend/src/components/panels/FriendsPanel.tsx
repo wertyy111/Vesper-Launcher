@@ -7,9 +7,10 @@ import { PanelHeader } from '../common/PanelHeader';
 export function FriendsPanel({ launcher, friendDraft, setFriendDraft, setFriendDirty }: PanelRenderProps) {
   const friends = launcher.friends;
   const friendItems = ((friends.friends ?? []) as Array<Record<string, any>>);
-  const incomingRequests = ((friends.IncomingRequests ?? []) as Array<Record<string, any>>);
+  const incomingRequests = ((friends.incomingRequests ?? friends.IncomingRequests ?? []) as Array<Record<string, any>>);
   const notifications = ((launcher.notifications ?? []) as Array<Record<string, any>>);
   const totalRequestsCount = incomingRequests.length + (launcher.notificationsCount || notifications.length || 0);
+  const statusError = String(friends.statusError || '').trim();
 
   const [activeTab, setActiveTab] = useState<'all' | 'online' | 'requests'>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -78,6 +79,14 @@ export function FriendsPanel({ launcher, friendDraft, setFriendDraft, setFriendD
                   setFriendDraft(event.target.value);
                   photinoBridge.sendCommand('friends.setNickname', { value: event.target.value });
                 }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && friends.canManage && friendDraft.trim()) {
+                    const target = friendDraft.trim();
+                    setFriendDirty(false);
+                    setFriendDraft('');
+                    photinoBridge.sendCommand('friends.add', { username: target });
+                  }
+                }}
                 placeholder="Никнейм игрока..."
                 style={{ flex: 1, minHeight: '30px', height: '30px', borderRadius: '8px', fontSize: '12px', padding: '0 10px' }}
               />
@@ -85,8 +94,10 @@ export function FriendsPanel({ launcher, friendDraft, setFriendDraft, setFriendD
                 className="primary-button compact left-liquid-glass-button settings-liquid-glass-button"
                 disabled={!friends.canManage}
                 onClick={() => {
+                  const target = friendDraft.trim();
                   setFriendDirty(false);
-                  photinoBridge.sendCommand('friends.add');
+                  setFriendDraft('');
+                  photinoBridge.sendCommand('friends.add', { username: target });
                 }}
                 style={{ height: '30px', minWidth: '30px', borderRadius: '8px', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 0 }}
                 type="button"
@@ -104,6 +115,11 @@ export function FriendsPanel({ launcher, friendDraft, setFriendDraft, setFriendD
         </div>
 
         {/* Toolbar & Filter Tabs */}
+        {statusError ? (
+          <div style={{ marginBottom: '10px', padding: '8px 12px', borderRadius: '10px', background: 'rgba(229, 57, 53, 0.18)', border: '1px solid rgba(255, 110, 110, 0.35)', color: '#ffd6d6', fontSize: '12px' }}>
+            {statusError}
+          </div>
+        ) : null}
         <div style={{ marginBottom: '10px' }}>
           <div className={`settings-segmented-toggle friends-toggle left-liquid-glass-button settings-liquid-glass-button ${
             activeTab === 'all' ? 'is-tab0-active' :
@@ -142,8 +158,10 @@ export function FriendsPanel({ launcher, friendDraft, setFriendDraft, setFriendD
                 Нет входящих запросов.
               </p>
             ) : (
-              filteredRequests.map((req) => (
-                <article key={String(req.requestId)} className="friend-row-card">
+              filteredRequests.map((req) => {
+                const requestId = String(req.requestId ?? req.id ?? '');
+                return (
+                <article key={requestId} className="friend-row-card">
                   <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flex: 1, minWidth: 0 }}>
                     <div className="mod-detail-icon-container" style={{ width: '32px', height: '32px', minWidth: '32px', borderRadius: '6px', overflow: 'hidden' }}>
                       <AvatarImage url={req.avatarUrl} placeholder={req.avatarPlaceholder} alt={String(req.username)} />
@@ -153,7 +171,7 @@ export function FriendsPanel({ launcher, friendDraft, setFriendDraft, setFriendD
                         {req.username}
                       </h3>
                       <span style={{ fontSize: '10px', color: 'rgba(255, 255, 255, 0.45)', whiteSpace: 'nowrap', textOverflow: 'ellipsis', overflow: 'hidden' }}>
-                        {req.subtitleText}
+                        {req.subtitleText || 'Запрос в друзья'}
                       </span>
                     </div>
                   </div>
@@ -161,21 +179,22 @@ export function FriendsPanel({ launcher, friendDraft, setFriendDraft, setFriendD
                   <div className="friend-card-actions">
                     <button
                       className="primary-button compact"
-                      onClick={() => photinoBridge.sendCommand('friends.respond', { requestId: req.requestId, action: 'accept' })}
+                      onClick={() => photinoBridge.sendCommand('friends.respond', { requestId, action: 'accept' })}
                       type="button"
                     >
                       Принять
                     </button>
                     <button
                       className="danger-button compact"
-                      onClick={() => photinoBridge.sendCommand('friends.respond', { requestId: req.requestId, action: 'decline' })}
+                      onClick={() => photinoBridge.sendCommand('friends.respond', { requestId, action: 'decline' })}
                       type="button"
                     >
                       Отклонить
                     </button>
                   </div>
                 </article>
-              ))
+                );
+              })
             )
           ) : (
             filteredFriends.length === 0 ? (

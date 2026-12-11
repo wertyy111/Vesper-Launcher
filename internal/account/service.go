@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -13,14 +14,20 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	"golang.org/x/crypto/pbkdf2"
 	"vesper-launcher/internal/models"
+	"vesper-launcher/internal/netutil"
 	"vesper-launcher/internal/platform"
 )
+
+const DefaultAPIBaseURL = "https://vesper-account-api.vesper-account-api.workers.dev"
+
+var usernamePattern = regexp.MustCompile(`^[A-Za-z0-9_]{3,16}$`)
 
 type AccountSyncConfig struct {
 	RegisterUrl       string `json:"RegisterUrl"`
@@ -28,6 +35,16 @@ type AccountSyncConfig struct {
 	CredentialInfoUrl string `json:"CredentialInfoUrl"`
 	MeUrl             string `json:"MeUrl"`
 	LogoutUrl         string `json:"LogoutUrl"`
+}
+
+type CloudSkinInfo struct {
+	Username         string `json:"username"`
+	UUID             string `json:"uuid"`
+	OfflineUUID      string `json:"offlineUuid"`
+	TextureValue     string `json:"textureValue"`
+	TextureSignature string `json:"textureSignature"`
+	TextureURL       string `json:"textureUrl"`
+	UpdatedAtUTC     string `json:"updatedAtUtc"`
 }
 
 type VesperAccountService struct {
@@ -39,11 +56,13 @@ type VesperAccountService struct {
 	avatarUrl    string
 	hasAuth      bool
 	onSyncUpdate func(nickname, avatarUrl string, friends []models.FriendEntry, requests []models.FriendRequest)
+	onSkinUpdate func(skin *CloudSkinInfo)
+	onExpired    func()
 }
 
 func NewVesperAccountService(onSyncUpdate func(string, string, []models.FriendEntry, []models.FriendRequest)) *VesperAccountService {
 	s := &VesperAccountService{
-		client:       &http.Client{Timeout: 12 * time.Second},
+		client:       netutil.NewResilientHTTPClient(12 * time.Second),
 		onSyncUpdate: onSyncUpdate,
 	}
 	s.loadConfig()
@@ -51,20 +70,58 @@ func NewVesperAccountService(onSyncUpdate func(string, string, []models.FriendEn
 	return s
 }
 
+func (s *VesperAccountService) SetCallbacks(onSkinUpdate func(*CloudSkinInfo), onExpired func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onSkinUpdate = onSkinUpdate
+	s.onExpired = onExpired
+}
+
 func (s *VesperAccountService) loadConfig() {
-	b, err := os.ReadFile("account-sync.json")
-	if err == nil {
-		_ = json.Unmarshal(b, &s.config)
+	candidates := []string{
+		"account-sync.json",
+		filepath.Join(platform.GetVesperConfigDir(), "account-sync.json"),
+	}
+	for _, p := range candidates {
+		if b, err := os.ReadFile(p); err == nil {
+			_ = json.Unmarshal(b, &s.config)
+			if s.config.LoginUrl != "" {
+				break
+			}
+		}
 	}
 	if s.config.LoginUrl == "" {
 		s.config = AccountSyncConfig{
-			RegisterUrl:       "https://vesper-account-api-3516.vesperlauncher3516.workers.dev/api/v1/auth/register",
-			LoginUrl:          "https://vesper-account-api-3516.vesperlauncher3516.workers.dev/api/v1/auth/login",
-			CredentialInfoUrl: "https://vesper-account-api-3516.vesperlauncher3516.workers.dev/api/v1/auth/credential-info",
-			MeUrl:             "https://vesper-account-api-3516.vesperlauncher3516.workers.dev/api/v1/auth/me",
-			LogoutUrl:         "https://vesper-account-api-3516.vesperlauncher3516.workers.dev/api/v1/auth/logout",
+			RegisterUrl:       DefaultAPIBaseURL + "/api/v1/auth/register",
+			LoginUrl:          DefaultAPIBaseURL + "/api/v1/auth/login",
+			CredentialInfoUrl: DefaultAPIBaseURL + "/api/v1/auth/credential-info",
+			MeUrl:             DefaultAPIBaseURL + "/api/v1/auth/me",
+			LogoutUrl:         DefaultAPIBaseURL + "/api/v1/auth/logout",
 		}
 	}
+}
+
+func (s *VesperAccountService) APIBaseURL() string {
+	s.mu.RLock()
+	me := s.config.MeUrl
+	login := s.config.LoginUrl
+	s.mu.RUnlock()
+
+	for _, raw := range []string{me, login} {
+		if raw == "" {
+			continue
+		}
+		if u, err := url.Parse(raw); err == nil && u.Scheme != "" && u.Host != "" {
+			return u.Scheme + "://" + u.Host
+		}
+	}
+	return DefaultAPIBaseURL
+}
+
+func (s *VesperAccountService) SessionToken() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.sessionToken
 }
 
 func (s *VesperAccountService) loadState() {
@@ -89,7 +146,9 @@ func (s *VesperAccountService) loadState() {
 }
 
 func (s *VesperAccountService) saveState() {
-	p := filepath.Join(platform.GetVesperConfigDir(), "vesper-account-state.json")
+	dir := platform.GetVesperConfigDir()
+	_ = os.MkdirAll(dir, 0755)
+	p := filepath.Join(dir, "vesper-account-state.json")
 	data := map[string]any{
 		"nickname":     s.nickname,
 		"sessionToken": s.sessionToken,
@@ -156,10 +215,28 @@ func extractErrorMessage(jsonBytes []byte) string {
 				return "Аккаунт не найден"
 			case strings.Contains(lower, "invalid credentials"):
 				return "Неверный логин или пароль"
+			case strings.Contains(lower, "invalid username"):
+				return "Ник должен содержать 3–16 символов (латиница, цифры, _)"
 			case strings.Contains(lower, "username and password are required"):
 				return "Введите ник и пароль"
 			case strings.Contains(lower, "already taken") || strings.Contains(lower, "already exists"):
 				return "Этот никнейм уже занят"
+			case strings.Contains(lower, "already friends"):
+				return "Вы уже в друзьях"
+			case strings.Contains(lower, "friend request already"):
+				return "Запрос в друзья уже отправлен"
+			case strings.Contains(lower, "cannot add yourself"):
+				return "Нельзя добавить себя в друзья"
+			case strings.Contains(lower, "friend request not found"):
+				return "Заявка в друзья не найдена"
+			case strings.Contains(lower, "friend not found"):
+				return "Пользователь не найден в друзьях"
+			case strings.Contains(lower, "avatar is too large"):
+				return "Аватар слишком большой (максимум 256 КБ)"
+			case strings.Contains(lower, "unsupported avatar format"):
+				return "Неподдерживаемый формат аватара (PNG, JPG, WEBP)"
+			case strings.Contains(lower, "token expired") || strings.Contains(lower, "invalid token"):
+				return "Сессия истекла, войдите снова"
 			default:
 				return msg
 			}
@@ -168,10 +245,21 @@ func extractErrorMessage(jsonBytes []byte) string {
 	return ""
 }
 
+func ValidateUsername(username string) error {
+	u := strings.TrimSpace(username)
+	if u == "" {
+		return fmt.Errorf("введите ник")
+	}
+	if !usernamePattern.MatchString(u) {
+		return fmt.Errorf("ник должен быть от 3 до 16 символов: латиница, цифры или _")
+	}
+	return nil
+}
+
 func (s *VesperAccountService) Login(username, password string) error {
 	username = strings.TrimSpace(username)
-	if username == "" {
-		return fmt.Errorf("введите ник")
+	if err := ValidateUsername(username); err != nil {
+		return err
 	}
 	if password == "" {
 		return fmt.Errorf("введите пароль")
@@ -212,10 +300,9 @@ func (s *VesperAccountService) Login(username, password string) error {
 
 	iters := credInfo.PasswordIterations
 	if iters <= 0 {
-		iters = 120000
+		iters = 100000
 	}
 
-	// Compute PBKDF2 hash
 	dk := pbkdf2.Key([]byte(password), saltBytes, iters, 32, sha256.New)
 	hashHex := hex.EncodeToString(dk)
 
@@ -258,17 +345,17 @@ func (s *VesperAccountService) Login(username, password string) error {
 
 func (s *VesperAccountService) Register(username, password string) error {
 	username = strings.TrimSpace(username)
-	if username == "" {
-		return fmt.Errorf("введите ник")
+	if err := ValidateUsername(username); err != nil {
+		return err
 	}
-	if password == "" {
-		return fmt.Errorf("введите пароль")
+	if len(password) < 6 {
+		return fmt.Errorf("пароль должен содержать минимум 6 символов")
 	}
 
 	saltBytes := make([]byte, 16)
 	_, _ = rand.Read(saltBytes)
 	saltHex := hex.EncodeToString(saltBytes)
-	iters := 120000
+	iters := 100000
 
 	dk := pbkdf2.Key([]byte(password), saltBytes, iters, 32, sha256.New)
 	hashHex := hex.EncodeToString(dk)
@@ -314,6 +401,7 @@ func (s *VesperAccountService) Register(username, password string) error {
 func (s *VesperAccountService) Logout() {
 	s.mu.Lock()
 	token := s.sessionToken
+	logoutURL := s.config.LogoutUrl
 	s.sessionToken = ""
 	s.nickname = ""
 	s.avatarUrl = ""
@@ -321,11 +409,147 @@ func (s *VesperAccountService) Logout() {
 	s.saveState()
 	s.mu.Unlock()
 
-	if token != "" && s.config.LogoutUrl != "" {
-		req, _ := http.NewRequest("POST", s.config.LogoutUrl, nil)
+	if token != "" && logoutURL != "" {
+		req, _ := http.NewRequest("POST", logoutURL, nil)
 		req.Header.Set("Authorization", "Bearer "+token)
 		_, _ = s.client.Do(req)
 	}
+}
+
+func (s *VesperAccountService) doAuthenticatedPOST(ctx context.Context, path string, payload any) ([]byte, int, error) {
+	token := s.SessionToken()
+	if token == "" {
+		return nil, http.StatusUnauthorized, fmt.Errorf("сначала войдите в аккаунт Vesper")
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, 0, err
+	}
+	endpoint := s.APIBaseURL() + path
+	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewReader(raw))
+	if err != nil {
+		return nil, 0, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return nil, 0, fmt.Errorf("сервер недоступен")
+	}
+	defer resp.Body.Close()
+
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg := extractErrorMessage(body)
+		if msg == "" {
+			msg = fmt.Sprintf("ошибка сервера (код %d)", resp.StatusCode)
+		}
+		return body, resp.StatusCode, fmt.Errorf("%s", msg)
+	}
+	return body, resp.StatusCode, nil
+}
+
+func (s *VesperAccountService) UploadAvatar(imageBytes []byte, contentType string) (string, error) {
+	if len(imageBytes) == 0 {
+		return "", fmt.Errorf("файл аватара пуст")
+	}
+	if len(imageBytes) > 256*1024 {
+		return "", fmt.Errorf("аватар превышает 256 КБ")
+	}
+	if strings.TrimSpace(contentType) == "" {
+		contentType = "image/png"
+	}
+
+	payload := map[string]string{
+		"contentType": contentType,
+		"imageBase64": base64.StdEncoding.EncodeToString(imageBytes),
+	}
+	body, _, err := s.doAuthenticatedPOST(context.Background(), "/api/v1/profile/avatar", payload)
+	if err != nil {
+		return "", err
+	}
+
+	var parsed struct {
+		Avatar any `json:"avatar"`
+	}
+	if json.Unmarshal(body, &parsed) == nil {
+		if avatarStr := extractAvatarUrl(parsed.Avatar); avatarStr != "" {
+			s.mu.Lock()
+			s.avatarUrl = avatarStr
+			s.mu.Unlock()
+			return avatarStr, nil
+		}
+	}
+	return "", nil
+}
+
+func (s *VesperAccountService) SendFriendRequest(targetUsername string) error {
+	targetUsername = strings.TrimSpace(targetUsername)
+	if err := ValidateUsername(targetUsername); err != nil {
+		return err
+	}
+	_, _, err := s.doAuthenticatedPOST(context.Background(), "/api/v1/friends/request", map[string]string{
+		"username": targetUsername,
+	})
+	if err != nil {
+		return err
+	}
+	go s.RefreshSync(context.Background())
+	return nil
+}
+
+func (s *VesperAccountService) RespondFriendRequest(requestID string, action string) error {
+	var idNum int64
+	_, _ = fmt.Sscanf(strings.TrimSpace(requestID), "%d", &idNum)
+	if idNum <= 0 {
+		return fmt.Errorf("некорректный ID заявки")
+	}
+	action = strings.ToLower(strings.TrimSpace(action))
+	if action != "accept" && action != "decline" {
+		return fmt.Errorf("некорректное действие")
+	}
+	_, _, err := s.doAuthenticatedPOST(context.Background(), "/api/v1/friends/respond", map[string]any{
+		"requestId": idNum,
+		"action":    action,
+	})
+	if err != nil {
+		return err
+	}
+	go s.RefreshSync(context.Background())
+	return nil
+}
+
+func (s *VesperAccountService) RemoveFriend(targetUsername string) error {
+	targetUsername = strings.TrimSpace(targetUsername)
+	if targetUsername == "" {
+		return fmt.Errorf("не указан ник друга")
+	}
+	_, _, err := s.doAuthenticatedPOST(context.Background(), "/api/v1/friends/remove", map[string]string{
+		"username": targetUsername,
+	})
+	if err != nil {
+		return err
+	}
+	go s.RefreshSync(context.Background())
+	return nil
+}
+
+func (s *VesperAccountService) PingPresence(ctx context.Context, activityKind, activityName, versionID string) {
+	if !s.IsAuthenticated() {
+		return
+	}
+	payload := map[string]any{
+		"activityKind": activityKind,
+		"isJoinable":   false,
+	}
+	if activityName != "" {
+		payload["activityName"] = activityName
+	}
+	if versionID != "" {
+		payload["versionId"] = versionID
+	}
+	_, _, _ = s.doAuthenticatedPOST(ctx, "/api/v1/presence/ping", payload)
 }
 
 func extractAvatarUrl(avatar any) string {
@@ -368,26 +592,42 @@ func buildInitials(name string) string {
 func (s *VesperAccountService) RefreshSync(ctx context.Context) {
 	s.mu.RLock()
 	token := s.sessionToken
+	meUrl := s.config.MeUrl
+	onExpired := s.onExpired
+	onSkin := s.onSkinUpdate
 	s.mu.RUnlock()
 
-	if token == "" || s.config.MeUrl == "" {
+	if token == "" || meUrl == "" {
 		return
 	}
 
-	// 1. Fetch user profile and avatar
-	req, err := http.NewRequestWithContext(ctx, "GET", s.config.MeUrl, nil)
+	// 1. Fetch user profile, avatar and skin
+	req, err := http.NewRequestWithContext(ctx, "GET", meUrl, nil)
 	if err == nil {
 		req.Header.Set("Authorization", "Bearer "+token)
 		resp, errDo := s.client.Do(req)
 		if errDo == nil {
 			defer resp.Body.Close()
+			if resp.StatusCode == http.StatusUnauthorized {
+				s.mu.Lock()
+				s.sessionToken = ""
+				s.hasAuth = false
+				s.avatarUrl = ""
+				s.saveState()
+				s.mu.Unlock()
+				if onExpired != nil {
+					onExpired()
+				}
+				return
+			}
 			if resp.StatusCode == http.StatusOK {
 				body, _ := io.ReadAll(resp.Body)
 				var profileData struct {
 					User struct {
 						Username string `json:"username"`
 					} `json:"user"`
-					Avatar any `json:"avatar"`
+					Avatar any            `json:"avatar"`
+					Skin   *CloudSkinInfo `json:"skin"`
 				}
 				if json.Unmarshal(body, &profileData) == nil {
 					avatarStr := extractAvatarUrl(profileData.Avatar)
@@ -395,15 +635,20 @@ func (s *VesperAccountService) RefreshSync(ctx context.Context) {
 					if profileData.User.Username != "" {
 						s.nickname = profileData.User.Username
 					}
-					s.avatarUrl = avatarStr
+					if avatarStr != "" {
+						s.avatarUrl = avatarStr
+					}
 					s.mu.Unlock()
+					if profileData.Skin != nil && onSkin != nil {
+						onSkin(profileData.Skin)
+					}
 				}
 			}
 		}
 	}
 
 	// 2. Fetch friends list
-	baseMe, errBase := url.Parse(s.config.MeUrl)
+	baseMe, errBase := url.Parse(meUrl)
 	var friendEntries []models.FriendEntry
 	var reqEntries []models.FriendRequest
 	if errBase == nil {
@@ -461,7 +706,7 @@ func (s *VesperAccountService) RefreshSync(ctx context.Context) {
 							}
 							if f.IsOnline {
 								presenceText = "В сети"
-								if f.ActivityKind == "game" {
+								if f.ActivityKind == "game" || f.ActivityKind == "in_game" || f.ActivityKind == "singleplayer" || f.ActivityKind == "multiplayer" {
 									presenceText = "В игре"
 									if f.ActivityName != "" {
 										activityText = "Играет в " + f.ActivityName
@@ -482,7 +727,7 @@ func (s *VesperAccountService) RefreshSync(ctx context.Context) {
 								ActivityText:      activityText,
 								VersionText:       f.VersionID,
 								JoinAddressText:   joinAddr,
-								CanConnect:        f.IsOnline && f.ActivityKind == "game",
+								CanConnect:        f.IsOnline && joinAddr != "",
 								Server:            f.Server,
 								RelayRoomId:       f.RelayRoomID,
 							})
@@ -494,8 +739,14 @@ func (s *VesperAccountService) RefreshSync(ctx context.Context) {
 							}
 							avatarUrl := extractAvatarUrl(r.User.Avatar)
 							placeholder := buildInitials(u)
+							reqId := fmt.Sprintf("%v", r.ID)
+							subtitle := "Запрос в друзья"
+							if r.CreatedAtUtc != "" {
+								subtitle = "Отправлен " + strings.Split(r.CreatedAtUtc, "T")[0]
+							}
 							reqEntries = append(reqEntries, models.FriendRequest{
-								ID:                fmt.Sprintf("%v", r.ID),
+								ID:                reqId,
+								RequestId:         reqId,
 								Sender:            u,
 								Username:          u,
 								FromUser:          u,
@@ -503,6 +754,7 @@ func (s *VesperAccountService) RefreshSync(ctx context.Context) {
 								AvatarPlaceholder: placeholder,
 								SentTime:          r.CreatedAtUtc,
 								CreatedAt:         r.CreatedAtUtc,
+								SubtitleText:      subtitle,
 							})
 						}
 					}
@@ -520,8 +772,13 @@ func (s *VesperAccountService) RefreshSync(ctx context.Context) {
 	}
 }
 
-// StartBackgroundLoop runs the periodic profile and friend sync every 15 seconds.
+// StartBackgroundLoop runs the periodic profile, presence, and friend sync every 15 seconds.
 func (s *VesperAccountService) StartBackgroundLoop(ctx context.Context) {
+	if s.IsAuthenticated() {
+		go s.RefreshSync(ctx)
+		go s.PingPresence(ctx, "launcher", "", "")
+	}
+
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 
@@ -531,6 +788,7 @@ func (s *VesperAccountService) StartBackgroundLoop(ctx context.Context) {
 			return
 		case <-ticker.C:
 			if s.IsAuthenticated() {
+				s.PingPresence(ctx, "launcher", "", "")
 				s.RefreshSync(ctx)
 			}
 		}

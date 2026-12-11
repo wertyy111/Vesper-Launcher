@@ -26,7 +26,6 @@ function Skin3DPreview({ skinUrl, isSlim }: Skin3DPreviewProps) {
 
       viewer.controls.enableZoom = false;
       viewer.controls.enablePan = false;
-
       viewer.autoRotate = false;
 
       viewer.animation = new WalkingAnimation();
@@ -36,7 +35,7 @@ function Skin3DPreview({ skinUrl, isSlim }: Skin3DPreviewProps) {
         viewer.dispose();
       };
     } catch (e) {
-      console.error("Failed to render 3D skin:", e);
+      console.error('Failed to render 3D skin:', e);
     }
   }, [skinUrl, isSlim]);
 
@@ -53,13 +52,17 @@ export function SkinPanel({ launcher }: PanelRenderProps) {
   const skin = launcher.skin;
   const selectedSkinUrl = typeof skin.selectedSkinUrl === 'string' && skin.selectedSkinUrl.trim().length > 0
     ? skin.selectedSkinUrl
-    : '/launcher-assets/steve.png';
+    : '/assets/steve.png';
   const isSlim = !!skin.selectedSkinIsSlim;
   const modelPreferenceId = skin.modelPreferenceId ?? 'auto';
+  const subtitleParts = [skin.selectedSkinLabel || 'Стандартный Steve'];
+  if (skin.cloudSyncStatus) {
+    subtitleParts.push(String(skin.cloudSyncStatus));
+  }
 
   return (
     <>
-      <PanelHeader title="Скин" subtitle={skin.selectedSkinLabel || 'Стандартный Steve'} />
+      <PanelHeader title="Скин" subtitle={subtitleParts.join(' • ')} />
 
       <section className="skin-shell">
         <div className="skin-wpf-layout">
@@ -70,8 +73,8 @@ export function SkinPanel({ launcher }: PanelRenderProps) {
           <div className="skin-wpf-controls">
             <div className="skin-control-row">
               <strong>Скин персонажа</strong>
-              <p>Загрузите свой PNG-файл скина или сбросьте его до стандартного.</p>
-              
+              <p>Загрузите свой PNG-файл (64×64 или 64×32) — он применится в игре и синхронизируется с профилем Vesper.</p>
+
               <div className="skin-action-buttons">
                 <button
                   className="subtle-button left-liquid-glass-button settings-liquid-glass-button rounded-pill"
@@ -81,7 +84,16 @@ export function SkinPanel({ launcher }: PanelRenderProps) {
                   <span className="settings-liquid-glass-layer liquid-glass-layer" aria-hidden="true" />
                   <span className="left-liquid-glass-content">Импорт</span>
                 </button>
-                
+
+                <button
+                  className="subtle-button left-liquid-glass-button settings-liquid-glass-button rounded-pill"
+                  onClick={() => photinoBridge.sendCommand('skin.openFolder')}
+                  type="button"
+                >
+                  <span className="settings-liquid-glass-layer liquid-glass-layer" aria-hidden="true" />
+                  <span className="left-liquid-glass-content">Папка</span>
+                </button>
+
                 <button
                   className="danger-button left-liquid-glass-button settings-liquid-glass-button rounded-pill"
                   onClick={() => photinoBridge.sendCommand('skin.clear')}
@@ -96,7 +108,7 @@ export function SkinPanel({ launcher }: PanelRenderProps) {
             <div className="skin-control-row model-selection">
               <strong>Модель игрока</strong>
               <p>Выберите тип геометрии рук персонажа.</p>
-              
+
               <div className={`skin-segmented-toggle left-liquid-glass-button settings-liquid-glass-button ${modelPreferenceId === 'classic' ? 'is-classic-active' : modelPreferenceId === 'slim' ? 'is-slim-active' : ''}`} role="group" aria-label="Модель">
                 <span className="settings-liquid-glass-layer liquid-glass-layer" aria-hidden="true" />
                 <button

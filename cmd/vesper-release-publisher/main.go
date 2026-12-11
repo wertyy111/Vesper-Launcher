@@ -114,6 +114,13 @@ func main() {
 				kind = "deb"
 			} else if strings.HasSuffix(file.Name(), ".dmg") {
 				kind = "dmg"
+			} else if strings.HasSuffix(file.Name(), ".zip") || strings.HasSuffix(file.Name(), ".tar.gz") {
+				kind = "archive"
+			}
+
+			// Do not overwrite direct installer/binary/dmg assets with archives
+			if existing, exists := manifest.Latest.Assets[platform]; exists && kind == "archive" && existing.Kind != "archive" {
+				continue
 			}
 
 			manifest.Latest.Assets[platform] = updater.Asset{

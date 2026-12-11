@@ -1,0 +1,9 @@
+{
+  "RegisterUrl": "https://vesper-account-api.vesper-account-api.workers.dev/api/v1/auth/register",
+  "LoginUrl": "https://vesper-account-api.vesper-account-api.workers.dev/api/v1/auth/login",
+  "CredentialInfoUrl": "https://vesper-account-api.vesper-account-api.workers.dev/api/v1/auth/credential-info",
+  "MeUrl": "https://vesper-account-api.vesper-account-api.workers.dev/api/v1/auth/me",
+  "LogoutUrl": "https://vesper-account-api.vesper-account-api.workers.dev/api/v1/auth/logout",
+  "AuthorizationHeaderName": "",
+  "AuthorizationHeaderValue": ""
+}
