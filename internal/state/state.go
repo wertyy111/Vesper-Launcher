@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	DefaultWindowWidth  = 1405
-	DefaultWindowHeight = 840
+	DefaultWindowWidth  = 1100
+	DefaultWindowHeight = 720
 	MinWindowWidth      = 900
 	MinWindowHeight     = 580
 	MaxWindowWidth      = 3840
@@ -115,7 +115,7 @@ func NewLauncherState() *LauncherState {
 		WindowHeight:            DefaultWindowHeight,
 		Updates: models.UpdatesSnapshot{
 			IsAvailable: false,
-			Version:     "1.0.66",
+			Version:     "1.0.67",
 		},
 		Versions: []models.VersionOption{
 			{Key: "1.21.4", DisplayName: "1.21.4 - Ванильная", Category: "release", IsInstalled: false},
@@ -916,15 +916,20 @@ func (s *LauncherState) Load() {
 		if data.JavaRuntimeMode != "" {
 			s.JavaRuntimeMode = data.JavaRuntimeMode
 		}
-		if data.WindowWidth >= MinWindowWidth && data.WindowWidth <= MaxWindowWidth {
-			s.WindowWidth = data.WindowWidth
-		} else {
+		if data.WindowWidth == 1405 && data.WindowHeight == 840 {
 			s.WindowWidth = DefaultWindowWidth
-		}
-		if data.WindowHeight >= MinWindowHeight && data.WindowHeight <= MaxWindowHeight {
-			s.WindowHeight = data.WindowHeight
-		} else {
 			s.WindowHeight = DefaultWindowHeight
+		} else {
+			if data.WindowWidth >= MinWindowWidth && data.WindowWidth <= MaxWindowWidth {
+				s.WindowWidth = data.WindowWidth
+			} else {
+				s.WindowWidth = DefaultWindowWidth
+			}
+			if data.WindowHeight >= MinWindowHeight && data.WindowHeight <= MaxWindowHeight {
+				s.WindowHeight = data.WindowHeight
+			} else {
+				s.WindowHeight = DefaultWindowHeight
+			}
 		}
 		if data.InstalledProjects != nil {
 			s.InstalledProjects = data.InstalledProjects

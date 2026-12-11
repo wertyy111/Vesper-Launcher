@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/wailsapp/wails/v2"
@@ -54,6 +55,24 @@ func newLocalAssetHandler() http.Handler {
 	})
 }
 
+func isTilingLinuxWM() bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	if os.Getenv("HYPRLAND_INSTANCE_SIGNATURE") != "" ||
+		os.Getenv("SWAYSOCK") != "" ||
+		os.Getenv("I3SOCK") != "" {
+		return true
+	}
+	desktop := strings.ToLower(os.Getenv("XDG_CURRENT_DESKTOP") + " " + os.Getenv("XDG_SESSION_DESKTOP"))
+	for _, wm := range []string{"hyprland", "sway", "i3", "bspwm", "river", "niri", "dwm", "awesome"} {
+		if strings.Contains(desktop, wm) {
+			return true
+		}
+	}
+	return false
+}
+
 func main() {
 	app := NewApp()
 
@@ -69,16 +88,25 @@ func main() {
 		height = state.DefaultWindowHeight
 	}
 
+	disableResize := isTilingLinuxWM()
+	minW, minH := state.MinWindowWidth, state.MinWindowHeight
+	maxW, maxH := state.MaxWindowWidth, state.MaxWindowHeight
+	if disableResize {
+		// Fixed min/max bounds ensure tiling WMs (Hyprland/Sway/i3) float the launcher cleanly at its compact size.
+		minW, minH = width, height
+		maxW, maxH = width, height
+	}
+
 	err := wails.Run(&options.App{
 		Title:             "Vesper Launcher",
 		Width:             width,
 		Height:            height,
-		MinWidth:          state.MinWindowWidth,
-		MinHeight:         state.MinWindowHeight,
-		MaxWidth:          state.MaxWindowWidth,
-		MaxHeight:         state.MaxWindowHeight,
+		MinWidth:          minW,
+		MinHeight:         minH,
+		MaxWidth:          maxW,
+		MaxHeight:         maxH,
 		WindowStartState:  options.Normal,
-		DisableResize:     false,
+		DisableResize:     disableResize,
 		Frameless:         isFrameless,
 		StartHidden:       false,
 		HideWindowOnClose: false,

@@ -1,39 +1,39 @@
 {
   "schema_version": "1.0",
   "latest": {
-    "version": "1.0.66",
-    "tag": "v1.0.66",
-    "release_date": "2026-12-11T16:30:00Z",
-    "title": "Vesper Launcher 1.0.66 (Restored Edition)",
-    "changelog": "## Что нового в Vesper Launcher 1.0.66:\n* Полностью восстановлена облачная авторизация и регистрация (Cloudflare Workers + D1).\n* Восстановлена система скинов (локальные PNG, автоопределение Slim/Classic, синхронизация в облако и authlib-injector в игре).\n* Подключены друзья, заявки в друзья и статусы присутствия (VesperNet).\n* Возвращён вход через Microsoft OAuth и запуск с лицензионным токеном.\n* Исправлено отображение новостей, настроек и автообновление через GitHub Releases.",
+    "version": "1.0.67",
+    "tag": "v1.0.67",
+    "release_date": "2026-12-11T17:00:00Z",
+    "title": "Vesper Launcher 1.0.67",
+    "changelog": "## Что нового в Vesper Launcher 1.0.67:\n* Исправлено растягивание высоты #root — интерфейс и фон теперь ровно заполняют всё окно без пустой нижней области.\n* Восстановлено компактное стандартное разрешение окна 1100x720.\n* Исправлено поведение окна на тайлинговых WM (Hyprland/Sway/i3) и убран ложный полноэкранный режим на Linux XWayland.",
     "prerelease": false,
     "mandatory": false,
     "min_supported_version": "1.0.0",
     "assets": {
       "linux-amd64": {
         "name": "VesperLauncher-linux-amd64",
-        "url": "https://github.com/wertyy111/Vesper-Launcher/releases/download/v1.0.66/VesperLauncher-linux-amd64",
+        "url": "https://github.com/wertyy111/Vesper-Launcher/releases/download/v1.0.67/VesperLauncher-linux-amd64",
         "sha256": "",
         "size": 0,
         "kind": "portable"
       },
       "windows-amd64": {
         "name": "VesperLauncher-windows-amd64.exe",
-        "url": "https://github.com/wertyy111/Vesper-Launcher/releases/download/v1.0.66/VesperLauncher-windows-amd64.exe",
+        "url": "https://github.com/wertyy111/Vesper-Launcher/releases/download/v1.0.67/VesperLauncher-windows-amd64.exe",
         "sha256": "",
         "size": 0,
         "kind": "installer"
       },
       "darwin-arm64": {
         "name": "VesperLauncher-darwin-arm64.dmg",
-        "url": "https://github.com/wertyy111/Vesper-Launcher/releases/download/v1.0.66/VesperLauncher-darwin-arm64.dmg",
+        "url": "https://github.com/wertyy111/Vesper-Launcher/releases/download/v1.0.67/VesperLauncher-darwin-arm64.dmg",
         "sha256": "",
         "size": 0,
         "kind": "dmg"
       },
       "darwin-amd64": {
         "name": "VesperLauncher-darwin-amd64.dmg",
-        "url": "https://github.com/wertyy111/Vesper-Launcher/releases/download/v1.0.66/VesperLauncher-darwin-amd64.dmg",
+        "url": "https://github.com/wertyy111/Vesper-Launcher/releases/download/v1.0.67/VesperLauncher-darwin-amd64.dmg",
         "sha256": "",
         "size": 0,
         "kind": "dmg"
@@ -42,11 +42,11 @@
   },
   "news": [
     {
-      "id": "rel-1.0.66",
-      "title": "Vesper Launcher 1.0.66: всё восстановлено!",
-      "summary": "Перезапущены облачные аккаунты и система скинов на Cloudflare D1, добавлены друзья, Microsoft-вход и автосборка релизов под Windows, Linux и macOS.",
+      "id": "rel-1.0.67",
+      "title": "Vesper Launcher 1.0.67: исправление окна и вёрстки",
+      "summary": "Восстановлен компактный размер окна 1100x720, исправлена растяжка на 100% высоты без пустой полосы снизу и добавлено корректное плавающее окно в Hyprland/Sway.",
       "content_url": "https://github.com/wertyy111/Vesper-Launcher/releases",
-      "published_at": "2026-12-11T16:30:00Z",
+      "published_at": "2026-12-11T17:00:00Z",
       "badge": "NEW"
     }
   ],

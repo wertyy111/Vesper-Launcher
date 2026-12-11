@@ -162,8 +162,8 @@ function App() {
         if (
           w < 900 || w > 3840 ||
           h < 580 || h > 2160 ||
-          w >= (window.screen.availWidth - 60) ||
-          h >= (window.screen.availHeight - 60)
+          w >= (window.screen.availWidth - 80) ||
+          h >= (window.screen.availHeight - 80)
         ) {
           return;
         }
@@ -453,6 +453,8 @@ function App() {
     const rootEl = document.getElementById('root');
     if (rootEl) {
       rootEl.style.background = 'transparent';
+      rootEl.style.width = '100%';
+      rootEl.style.height = '100%';
       const isLinux = document.documentElement.classList.contains('platform-linux');
       rootEl.style.borderRadius = isLinux ? '0px' : '20px';
       rootEl.style.overflow = 'hidden';

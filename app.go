@@ -57,7 +57,9 @@ func (a *App) startup(ctx context.Context) {
 }
 
 func (a *App) domReady(ctx context.Context) {
-	wailsRuntime.WindowUnmaximise(ctx)
+	if wailsRuntime.WindowIsMaximised(ctx) {
+		wailsRuntime.WindowUnmaximise(ctx)
+	}
 	w := a.state.WindowWidth
 	h := a.state.WindowHeight
 	if w < state.MinWindowWidth || w > state.MaxWindowWidth {

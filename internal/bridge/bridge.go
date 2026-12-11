@@ -52,7 +52,7 @@ func NewBridgeService(s *state.LauncherState) *BridgeService {
 		msaAuth:      auth.NewMicrosoftAuthService(),
 		skinRegistry: skins.NewRegistry(),
 		modsClient:   mods.NewModrinthClient(),
-		updaterSvc:   updater.NewUpdateService("1.0.66"),
+		updaterSvc:   updater.NewUpdateService("1.0.67"),
 	}
 
 	b.account = account.NewVesperAccountService(func(nick, avatar string, friends []models.FriendEntry, requests []models.FriendRequest) {

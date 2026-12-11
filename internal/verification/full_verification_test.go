@@ -1250,13 +1250,13 @@ func Test63_AccountLogoutCredentialsPurge(t *testing.T) {
 // SUBSYSTEM 10: Windowing, UI Integrity & Font Preservation (Checks 64 - 70)
 // ============================================================================
 
-// Check 64: Default window geometry initialization (1405x840 stretched size)
+// Check 64: Default window geometry initialization (1100x720 original compact size)
 func Test64_DefaultWindowDimensions(t *testing.T) {
-	if state.DefaultWindowWidth != 1405 || state.DefaultWindowHeight != 840 {
-		t.Fatalf("Check 64 Failed: Expected 1405x840 default, got %dx%d",
+	if state.DefaultWindowWidth != 1100 || state.DefaultWindowHeight != 720 {
+		t.Fatalf("Check 64 Failed: Expected 1100x720 default, got %dx%d",
 			state.DefaultWindowWidth, state.DefaultWindowHeight)
 	}
-	t.Logf("✓ Check 64 PASSED (100%%): Default window geometry is exactly 1405x840")
+	t.Logf("✓ Check 64 PASSED (100%%): Default window geometry is exactly 1100x720")
 }
 
 // Check 65: Window dimension limits enforcement
