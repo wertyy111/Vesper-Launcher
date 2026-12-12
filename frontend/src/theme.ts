@@ -105,7 +105,7 @@ export function buildThemeCssVars(theme: VesperThemeConfig): CSSProperties {
   const c2 = hexToRgb(theme.surfaceColor);
   const c1Alpha = clampOpacity(theme.glassOpacity, DEFAULT_UI_THEME.glassOpacity);
 
-  const isGlassLight = shouldUseDarkText(c1.r, c1.g, c1.b);
+  const isGlassLight = wcagLuminance(c1.r, c1.g, c1.b) >= 0.34;
   const c1Fg = isGlassLight ? '#14161a' : '#ffffff';
   const c1Muted = isGlassLight ? 'rgba(20, 22, 26, 0.68)' : 'rgba(255, 255, 255, 0.76)';
   const c1Subtle = isGlassLight ? 'rgba(255, 255, 255, 0.52)' : 'rgba(255, 255, 255, 0.14)';
@@ -115,7 +115,7 @@ export function buildThemeCssVars(theme: VesperThemeConfig): CSSProperties {
   const c1Brightness = isGlassLight ? '1.12' : '1.0';
 
   const c2Lum = wcagLuminance(c2.r, c2.g, c2.b);
-  const isSurfaceLight = shouldUseDarkText(c2.r, c2.g, c2.b);
+  const isSurfaceLight = c2Lum >= 0.46;
   const isVeryDarkSurface = c2Lum < 0.05;
 
   const c2Fg = isSurfaceLight ? '#14161a' : '#ffffff';
