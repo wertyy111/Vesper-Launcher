@@ -139,6 +139,7 @@ func (s *VesperAccountService) loadState() {
 	}
 	var data struct {
 		Nickname     string `json:"nickname"`
+		AvatarUrl    string `json:"avatarUrl"`
 		SessionToken string `json:"sessionToken"`
 		HasAuth      bool   `json:"hasAuth"`
 	}
@@ -147,6 +148,7 @@ func (s *VesperAccountService) loadState() {
 			data.Nickname = ""
 		}
 		s.nickname = data.Nickname
+		s.avatarUrl = data.AvatarUrl
 		s.sessionToken = data.SessionToken
 		s.hasAuth = data.HasAuth
 	}
@@ -158,6 +160,7 @@ func (s *VesperAccountService) saveState() {
 	p := filepath.Join(dir, "vesper-account-state.json")
 	data := map[string]any{
 		"nickname":     s.nickname,
+		"avatarUrl":    s.avatarUrl,
 		"sessionToken": s.sessionToken,
 		"hasAuth":      s.hasAuth,
 	}

@@ -21,7 +21,7 @@ import (
 const DefaultRepoURL = "https://github.com/wertyy111/Vesper-Launcher"
 
 // AppVersion is the current launcher version (overridden at build time via -ldflags).
-var AppVersion = "1.0.77"
+var AppVersion = "1.0.78"
 
 type UpdateConfig struct {
 	Enabled           bool   `json:"Enabled"`
@@ -116,6 +116,7 @@ func (s *UpdateService) CheckUpdateContext(ctx context.Context) (*models.Updates
 		return &models.UpdatesSnapshot{
 			IsAvailable:    false,
 			Version:        s.currentVersion,
+			CurrentVersion: s.currentVersion,
 			ReleasePageUrl: s.ReleasesPageURL(),
 		}, nil
 	}
@@ -161,6 +162,7 @@ func (s *UpdateService) CheckUpdateContext(ctx context.Context) (*models.Updates
 		snap := &models.UpdatesSnapshot{
 			IsAvailable:    isNewer,
 			Version:        latestVer,
+			CurrentVersion: s.currentVersion,
 			Title:          manifest.Latest.Title,
 			ReleaseNotes:   manifest.Latest.Changelog,
 			ReleasePageUrl: s.ReleasesPageURL(),
@@ -212,6 +214,7 @@ func (s *UpdateService) CheckUpdateContext(ctx context.Context) (*models.Updates
 							snap := &models.UpdatesSnapshot{
 								IsAvailable:      isNewer,
 								Version:          latestVer,
+								CurrentVersion:   s.currentVersion,
 								Title:            rel.Name,
 								ReleaseNotes:     rel.Body,
 								DownloadUrl:      assetURL,
@@ -236,6 +239,7 @@ func (s *UpdateService) CheckUpdateContext(ctx context.Context) (*models.Updates
 	return &models.UpdatesSnapshot{
 		IsAvailable:    false,
 		Version:        s.currentVersion,
+		CurrentVersion: s.currentVersion,
 		ReleasePageUrl: s.ReleasesPageURL(),
 	}, nil
 }

@@ -58,6 +58,8 @@ type BridgeService struct {
 }
 
 func NewBridgeService(s *state.LauncherState) *BridgeService {
+	s.Updates.Version = updater.AppVersion
+	s.Updates.CurrentVersion = updater.AppVersion
 	b := &BridgeService{
 		state:        s,
 		msaAuth:      auth.NewMicrosoftAuthService(),
@@ -86,8 +88,12 @@ func NewBridgeService(s *state.LauncherState) *BridgeService {
 		},
 	)
 
-	// Restore cached Microsoft session if no Vesper session is active
-	if !b.account.IsAuthenticated() {
+	// Restore cached Vesper or Microsoft session immediately on startup
+	if b.account.IsAuthenticated() {
+		if nick := b.account.GetNickname(); nick != "" {
+			b.state.SetAuth(true, "vesper", nick, b.account.GetAvatarUrl())
+		}
+	} else {
 		if msa := b.msaAuth.LoadSession(); msa != nil {
 			b.msaSession = msa
 			b.state.SetAuth(true, "microsoft", msa.Username, "")

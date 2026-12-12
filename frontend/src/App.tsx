@@ -783,7 +783,7 @@ function App() {
                   aria-label="Аккаунт"
                 >
                   <AvatarImage
-                    url={account.avatarUrl}
+                    url={account.avatarUrl || '/assets/steve-head.png'}
                     placeholder={account.avatarPlaceholder}
                     alt={playerDisplayName || 'Vesper'}
                   />

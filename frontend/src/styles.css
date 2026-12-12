@@ -3,6 +3,14 @@
   src:local(Segoe MDL2 Assets),url(https://spoprod-a.akamaihd.net/files/fabric/assets/fonts/fabricmdl2icons-2.53.ttf)format("truetype")
 }
 
+@font-face {
+  font-family:'MinecraftPixel';
+  src:url('/assets/fonts/PixelifySans-Bold.ttf') format('truetype');
+  font-weight:700;
+  font-style:normal;
+  font-display:swap;
+}
+
 :root {
   color-scheme:dark;
   --c1-bg:rgba(255, 252, 249, 0.78);
@@ -680,10 +688,13 @@ img {
 
 .minimal-hero-content h1 {
   margin:0 0 .25rem;
-  font-size:1.875rem;
-  font-weight:800;
-  letter-spacing:-.035rem;
+  font-family:'MinecraftPixel', 'Pixelify Sans', monospace;
+  font-size:2.05rem;
+  font-weight:700;
+  letter-spacing:.02rem;
+  line-height:1.15;
   color:#ffffff;
+  text-shadow:0 3px 0 rgba(0, 0, 0, 0.52);
 }
 
 .minimal-status-line {

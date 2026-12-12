@@ -53,6 +53,7 @@ type LauncherSnapshot struct {
 type UpdatesSnapshot struct {
 	IsAvailable      bool    `json:"isAvailable"`
 	Version          string  `json:"version"`
+	CurrentVersion   string  `json:"currentVersion,omitempty"`
 	Title            string  `json:"title,omitempty"`
 	ReleaseNotes     string  `json:"releaseNotes,omitempty"`
 	DownloadUrl      string  `json:"downloadUrl,omitempty"`

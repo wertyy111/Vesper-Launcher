@@ -1,6 +1,7 @@
 import { useEffect, useState, type CSSProperties } from 'react';
 import { photinoBridge } from '../../bridge';
 import type { PanelRenderProps } from '../../types';
+import { deriveHarmoniousGlassColor } from '../../theme';
 import { PanelHeader } from '../common/PanelHeader';
 import { ToggleCard } from '../common/ToggleCard';
 import { InlineSelectField } from '../common/SelectFields';
@@ -257,7 +258,14 @@ export function SettingsPanel({
               />
             </label>
 
-            <div>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              <button
+                className="subtle-button"
+                onClick={() => setUiTheme({ ...uiTheme, glassColor: deriveHarmoniousGlassColor(uiTheme.surfaceColor) })}
+                type="button"
+              >
+                Подобрать стекло под основной цвет
+              </button>
               <button className="subtle-button" onClick={resetUiTheme} type="button">
                 Сбросить цвета по умолчанию
               </button>
