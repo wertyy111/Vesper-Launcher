@@ -2520,11 +2520,12 @@ html.vesper-splash-mode #root {
   flex-direction:column;
   justify-content:center;
   text-align:left;
-  border-radius:24px;
-  background:rgba(26, 26, 26, 0.78);
+  border-radius:22px;
+  background:rgba(24, 24, 28, 0.82);
   backdrop-filter:blur(22px);
   -webkit-backdrop-filter:blur(22px);
-  border:1px solid rgba(255, 255, 255, 0.15);
+  border:none;
+  outline:none;
   color:rgba(255, 255, 255, 0.95);
 }
 
@@ -2558,32 +2559,33 @@ html.vesper-splash-mode #root {
   margin-top:18px;
   position:relative;
   width:100%;
-  height:6px;
-  min-height:6px;
+  height:8px;
+  min-height:8px;
   border-radius:999px;
-  background:rgba(255, 255, 255, 0.15);
+  background:rgba(255, 255, 255, 0.14);
   overflow:hidden;
+  clip-path:inset(0 round 999px);
+  transform:translateZ(0);
 }
 
 .vesper-splash-fill {
-  position:absolute;
-  top:0;
-  bottom:0;
-  left:0;
   height:100%;
   width:0%;
   border-radius:999px;
-  background:#0a84ff;
+  background:linear-gradient(90deg, #1b8eff, #38a1ff);
   transition:width .2s ease;
 }
 
-.vesper-splash-fill.is-indeterminate { width:30%; animation:vesper-splash-sweep 1.5s infinite linear; }
+.vesper-splash-fill.is-indeterminate {
+  width:34%;
+  animation:vesper-splash-sweep 1.4s infinite ease-in-out;
+}
 .vesper-splash-actions { margin-top:10px; display:flex; justify-content:flex-end; }
-.vesper-splash-retry { border:1px solid rgba(255, 255, 255, 0.18); border-radius:8px; background:rgba(255, 255, 255, 0.1); color:#ffffff; font-size:12px; padding:4px 10px; cursor:pointer; }
+.vesper-splash-retry { border:none; border-radius:8px; background:rgba(255, 255, 255, 0.12); color:#ffffff; font-size:12px; padding:4px 10px; cursor:pointer; }
 
 @keyframes vesper-splash-sweep {
-  0% { left:-30%; }
-  100% { left:100%; }
+  0% { transform:translateX(-110%); }
+  100% { transform:translateX(310%); }
 }
 
 .glass-panel.loading-screen {

@@ -272,21 +272,21 @@ function App() {
   // Cut the native window down to the visible glass capsules so the transparent gaps
   // between them are not part of the window at all (no compositor blur / tint there).
   useEffect(() => {
-    if (isSplashWindow) return;
     const wailsApp = (window as any).go?.main?.App;
     if (!wailsApp?.SetWindowShape) return;
 
-    if (loadingState) {
+    if (!isSplashWindow && loadingState) {
       wailsApp.SetWindowShape([]).catch(() => undefined);
       return;
     }
 
+    const selector = isSplashWindow ? '.vesper-splash-window' : '.vesper-rail-capsule, .vesper-main-capsule';
     let frame = 0;
     let lastKey = '';
     const pushShape = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
-        const nodes = document.querySelectorAll<HTMLElement>('.vesper-rail-capsule, .vesper-main-capsule');
+        const nodes = document.querySelectorAll<HTMLElement>(selector);
         const rects = Array.from(nodes).map((node) => {
           const box = node.getBoundingClientRect();
           const radius = parseFloat(getComputedStyle(node).borderTopLeftRadius) || 0;
@@ -307,7 +307,7 @@ function App() {
 
     pushShape();
     const observer = new ResizeObserver(pushShape);
-    document.querySelectorAll('.vesper-rail-capsule, .vesper-main-capsule').forEach((node) => observer.observe(node));
+    document.querySelectorAll(selector).forEach((node) => observer.observe(node));
     window.addEventListener('resize', pushShape, { passive: true });
     return () => {
       cancelAnimationFrame(frame);
