@@ -1,5 +1,5 @@
 (() => {
-  const RELEASE_FALLBACK_VERSION = 'v1.0.72';
+  const RELEASE_FALLBACK_VERSION = 'v1.0.73';
   const LATEST_RELEASE_DOWNLOAD_BASE = 'https://github.com/wertyy111/Vesper-Launcher/releases/latest/download';
   const LATEST_RELEASE_API = 'https://api.github.com/repos/wertyy111/Vesper-Launcher/releases/latest';
 
@@ -9,7 +9,7 @@
     'darwin-arm64': `${LATEST_RELEASE_DOWNLOAD_BASE}/VesperLauncher-darwin-arm64.dmg`,
     'darwin-amd64': `${LATEST_RELEASE_DOWNLOAD_BASE}/VesperLauncher-darwin-amd64.dmg`,
     'linux-appimage': `${LATEST_RELEASE_DOWNLOAD_BASE}/VesperLauncher-linux-amd64.AppImage`,
-    'linux-deb': `${LATEST_RELEASE_DOWNLOAD_BASE}/vesper-launcher_1.0.72_amd64.deb`,
+    'linux-deb': `${LATEST_RELEASE_DOWNLOAD_BASE}/vesper-launcher_1.0.73_amd64.deb`,
     'linux-bin': `${LATEST_RELEASE_DOWNLOAD_BASE}/VesperLauncher-linux-amd64`,
     'linux-tgz': `${LATEST_RELEASE_DOWNLOAD_BASE}/VesperLauncher-linux-amd64.tar.gz`,
   };

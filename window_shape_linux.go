@@ -181,6 +181,31 @@ static gboolean vesper_on_map_event(GtkWidget *win, GdkEvent *event, gpointer da
     return FALSE;
 }
 
+static void vesper_strip_gtk_window_chrome(GtkWidget *win) {
+    gtk_window_set_decorated(GTK_WINDOW(win), FALSE);
+    GtkCssProvider *provider = gtk_css_provider_new();
+    const char *css =
+        "window, window.background, decoration, .csd, .ssd, .solid-csd {"
+        "  border: none;"
+        "  outline: none;"
+        "  box-shadow: none;"
+        "  border-radius: 0;"
+        "  margin: 0;"
+        "  padding: 0;"
+        "  background-color: transparent;"
+        "}";
+    gtk_css_provider_load_from_data(provider, css, -1, NULL);
+    GdkScreen *screen = gtk_widget_get_screen(win);
+    if (screen != NULL) {
+        gtk_style_context_add_provider_for_screen(
+            screen,
+            GTK_STYLE_PROVIDER(provider),
+            GTK_STYLE_PROVIDER_PRIORITY_USER
+        );
+    }
+    g_object_unref(provider);
+}
+
 static gboolean vesper_apply_shape_idle(gpointer data) {
     vesper_shape_job *job = (vesper_shape_job *)data;
     g_last_n = job->n > 64 ? 64 : job->n;
@@ -190,6 +215,7 @@ static gboolean vesper_apply_shape_idle(gpointer data) {
     GtkWidget *win = vesper_find_main_window();
     if (win != NULL && gtk_widget_get_realized(win)) {
         if (g_object_get_data(G_OBJECT(win), "vesper-map-hooked") == NULL) {
+            vesper_strip_gtk_window_chrome(win);
             g_signal_connect(win, "map-event", G_CALLBACK(vesper_on_map_event), NULL);
             g_object_set_data(G_OBJECT(win), "vesper-map-hooked", GINT_TO_POINTER(1));
         }
