@@ -21,7 +21,7 @@ import (
 const DefaultRepoURL = "https://github.com/wertyy111/Vesper-Launcher"
 
 // AppVersion is the current launcher version (overridden at build time via -ldflags).
-var AppVersion = "1.0.68"
+var AppVersion = "1.0.69"
 
 type UpdateConfig struct {
 	Enabled           bool   `json:"Enabled"`

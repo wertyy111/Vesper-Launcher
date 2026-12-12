@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v1.0.68)'
+        description: 'Release tag (e.g. v1.0.69)'
         required: true
-        default: 'v1.0.68'
+        default: 'v1.0.69'
 
 permissions:
   contents: write
@@ -74,6 +74,31 @@ jobs:
           Categories=Game;
           EOF
           dpkg-deb --build deb_pkg "dist/vesper-launcher_${VER}_amd64.deb"
+
+          # Build .AppImage
+          mkdir -p AppDir/usr/bin AppDir/usr/share/icons/hicolor/256x256/apps
+          cp build/bin/VesperLauncher AppDir/usr/bin/vesper-launcher
+          chmod +x AppDir/usr/bin/vesper-launcher
+          cp build/appicon.png AppDir/vesper-launcher.png
+          cp build/appicon.png AppDir/usr/share/icons/hicolor/256x256/apps/vesper-launcher.png
+          cat > AppDir/VesperLauncher.desktop <<EOF
+          [Desktop Entry]
+          Name=Vesper Launcher
+          Exec=vesper-launcher
+          Icon=vesper-launcher
+          Type=Application
+          Categories=Game;
+          EOF
+          cat > AppDir/AppRun <<'EOF'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/usr/bin/vesper-launcher" "$@"
+          EOF
+          chmod +x AppDir/AppRun
+          curl -fL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" -o appimagetool.AppImage
+          chmod +x appimagetool.AppImage
+          ARCH=x86_64 ./appimagetool.AppImage --appimage-extract-and-run AppDir "dist/VesperLauncher-linux-amd64.AppImage"
+          chmod +x "dist/VesperLauncher-linux-amd64.AppImage"
 
       - uses: actions/upload-artifact@v4
         with:
