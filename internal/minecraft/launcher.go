@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,11 +33,14 @@ type LaunchOptions struct {
 	CloudAPIBaseURL  string
 	MemoryMb         int
 	JavaRuntimeMode  string
-	CustomJava       string
-	CustomJvm        string
-	OnProgress       func(percent float64, message string)
-	OnGameStart      func()
-	OnGameFinish     func(exitCode int)
+	CustomJava        string
+	CustomJvm         string
+	ServerHost        string
+	ServerPort        int
+	OnProgress        func(percent float64, message string)
+	OnGameStart       func()
+	OnGameFinish      func(exitCode int)
+	OnLANPortDetected func(port int)
 }
 
 // LaunchGame orchestrates the full sequence of verifying files, building arguments, and spawning the Minecraft process.
@@ -297,6 +302,12 @@ func LaunchGame(opts LaunchOptions) (*exec.Cmd, error) {
 	finalArgs = append(finalArgs, jvmArgs...)
 	finalArgs = append(finalArgs, ctx.MainClass)
 	finalArgs = append(finalArgs, gameArgs...)
+	if strings.TrimSpace(opts.ServerHost) != "" {
+		finalArgs = append(finalArgs, "--server", strings.TrimSpace(opts.ServerHost))
+		if opts.ServerPort > 0 {
+			finalArgs = append(finalArgs, "--port", strconv.Itoa(opts.ServerPort))
+		}
+	}
 
 	if opts.OnProgress != nil {
 		opts.OnProgress(100, "Запуск процесса...")
@@ -321,10 +332,18 @@ func LaunchGame(opts LaunchOptions) (*exec.Cmd, error) {
 	go func() {
 		logFile, _ := os.Create(filepath.Join(mcDir, "game-latest.log"))
 		scanner := bufio.NewScanner(stdoutPipe)
+		lanRe := regexp.MustCompile(`(?:Started serving on [^:]+:|Local game hosted on port )(\d{2,5})`)
 		for scanner.Scan() {
 			line := scanner.Text()
 			if logFile != nil {
 				_, _ = logFile.WriteString(line + "\n")
+			}
+			if opts.OnLANPortDetected != nil {
+				if m := lanRe.FindStringSubmatch(line); len(m) == 2 {
+					if port, err := strconv.Atoi(m[1]); err == nil && port > 0 && port <= 65535 {
+						opts.OnLANPortDetected(port)
+					}
+				}
 			}
 		}
 		if logFile != nil {

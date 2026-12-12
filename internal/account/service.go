@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -58,6 +59,12 @@ type VesperAccountService struct {
 	onSyncUpdate func(nickname, avatarUrl string, friends []models.FriendEntry, requests []models.FriendRequest)
 	onSkinUpdate func(skin *CloudSkinInfo)
 	onExpired    func()
+
+	relayMu          sync.Mutex
+	hostRelayCancel  context.CancelFunc
+	hostRelayRoomID  string
+	guestRelayCancel context.CancelFunc
+	guestRelayLn     net.Listener
 }
 
 func NewVesperAccountService(onSyncUpdate func(string, string, []models.FriendEntry, []models.FriendRequest)) *VesperAccountService {
@@ -450,6 +457,34 @@ func (s *VesperAccountService) doAuthenticatedPOST(ctx context.Context, path str
 	return body, resp.StatusCode, nil
 }
 
+func (s *VesperAccountService) doAuthenticatedGET(ctx context.Context, path string) ([]byte, int, error) {
+	token := s.SessionToken()
+	if token == "" {
+		return nil, http.StatusUnauthorized, fmt.Errorf("сначала войдите в аккаунт Vesper")
+	}
+	endpoint := s.APIBaseURL() + path
+	req, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return nil, 0, fmt.Errorf("сервер недоступен")
+	}
+	defer resp.Body.Close()
+
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg := extractErrorMessage(body)
+		if msg == "" {
+			msg = fmt.Sprintf("ошибка сервера (код %d)", resp.StatusCode)
+		}
+		return body, resp.StatusCode, fmt.Errorf("%s", msg)
+	}
+	return body, resp.StatusCode, nil
+}
+
 func (s *VesperAccountService) UploadAvatar(imageBytes []byte, contentType string) (string, error) {
 	if len(imageBytes) == 0 {
 		return "", fmt.Errorf("файл аватара пуст")
@@ -727,7 +762,7 @@ func (s *VesperAccountService) RefreshSync(ctx context.Context) {
 								ActivityText:      activityText,
 								VersionText:       f.VersionID,
 								JoinAddressText:   joinAddr,
-								CanConnect:        f.IsOnline && joinAddr != "",
+								CanConnect:        f.IsOnline && (joinAddr != "" || f.RelayRoomID != ""),
 								Server:            f.Server,
 								RelayRoomId:       f.RelayRoomID,
 							})

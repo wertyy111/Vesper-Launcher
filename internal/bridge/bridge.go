@@ -805,7 +805,7 @@ func (b *BridgeService) recordTelemetryBreadcrumb(norm string, payload map[strin
 	case "skin.importdialog", "skin.apply", "skin.reset":
 		section = "skin"
 		action = "Изменил скин (" + norm + ")"
-	case "friends.add", "friends.respond", "friends.remove":
+	case "friends.add", "friends.respond", "friends.remove", "friends.connect":
 		section = "friends"
 		action = "Действие с друзьями (" + norm + ")"
 	case "updates.check", "updates.install":
@@ -1494,6 +1494,35 @@ func (b *BridgeService) HandleCommand(command string, payload map[string]any) er
 			b.EmitSnapshot()
 		}()
 
+	case "friends.connect":
+		target, _ := payload["username"].(string)
+		go func() {
+			b.state.SetFriendsError("")
+			host, port, direct, versionHint, err := b.account.ConnectToFriend(target, b.state.Friends)
+			if err != nil {
+				b.state.SetFriendsError(err.Error())
+				b.state.SetStatus(err.Error(), "", 0, false)
+				b.EmitSnapshot()
+				return
+			}
+			addr := fmt.Sprintf("%s:%d", host, port)
+			if b.ctx != nil {
+				_ = wailsRuntime.ClipboardSetText(b.ctx, addr)
+			}
+			if direct {
+				b.state.SetStatus(fmt.Sprintf("Подключение к %s (%s)...", target, addr), "", 0, false)
+			} else {
+				b.state.SetStatus(fmt.Sprintf("Релей-туннель к %s открыт: %s", target, addr), "", 0, false)
+			}
+			if versionHint != "" && b.state.IsVersionInstalled(versionHint) {
+				b.state.SetSelectedVersion(versionHint)
+			}
+			b.EmitSnapshot()
+			if !b.state.IsGameRunning {
+				b.launchWithServer(host, port)
+			}
+		}()
+
 	case "mods.installversion":
 		projectId, _ := payload["projectId"].(string)
 		urlStr, _ := payload["url"].(string)
@@ -1885,6 +1914,10 @@ func prepareAvatarBytes(filePath string) ([]byte, string, error) {
 }
 
 func (b *BridgeService) handleLaunch() {
+	b.launchWithServer("", 0)
+}
+
+func (b *BridgeService) launchWithServer(serverHost string, serverPort int) {
 	b.state.SetBusy(true)
 	isInstalled := b.state.IsVersionInstalled(b.state.SelectedVersion)
 	if isInstalled {
@@ -1941,6 +1974,16 @@ func (b *BridgeService) handleLaunch() {
 			JavaRuntimeMode:  b.state.JavaRuntimeMode,
 			CustomJava:       b.state.JavaPath,
 			CustomJvm:        b.state.JvmArgs,
+			ServerHost:       serverHost,
+			ServerPort:       serverPort,
+			OnLANPortDetected: func(port int) {
+				go func() {
+					if roomID, err := b.account.StartHostRelay(port, launchVersionID); err == nil && roomID != "" {
+						b.state.SetStatus(fmt.Sprintf("Мир открыт для друзей (релей %s)", roomID), "", 0, false)
+						b.EmitSnapshot()
+					}
+				}()
+			},
 			OnProgress: func(percent float64, message string) {
 				if isInstalled {
 					b.state.SetStatus("Загрузка...", message, percent, false)
@@ -1986,6 +2029,8 @@ func (b *BridgeService) handleLaunch() {
 				}
 				b.refreshVersionCatalog()
 				b.EmitSnapshot()
+				b.account.StopHostRelay()
+				b.account.StopGuestRelay()
 				go b.account.PingPresence(context.Background(), "launcher", "", "")
 				if b.ctx != nil && b.state.RestoreAfterGameExit && !b.state.AutoClose {
 					if runtime.GOOS == "linux" {
