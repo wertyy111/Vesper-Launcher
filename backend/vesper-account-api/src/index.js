@@ -2484,6 +2484,42 @@ async function handlePostErrorReport(request, env) {
     )
     .run();
 
+  if (env.TELEGRAM_BOT_TOKEN) {
+    try {
+      const { results: chats } = await env.DB.prepare(
+        `SELECT chat_id FROM tg_admin_chats WHERE alerts_enabled = 1`
+      ).all();
+      if (chats && chats.length > 0) {
+        const esc = (v) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        const alertText = [
+          `🚨 <b>Новый баг в Vesper Launcher</b>`,
+          `📦 <b>${esc(appVersion)}</b> · ${esc(osName)}/${esc(arch)}`,
+          `👤 ${esc(username || "guest")} · <code>${esc(source)}</code> (${esc(severity)})`,
+          action ? `🎬 ${esc(action)}` : "",
+          `<pre>${esc(String(message || "").slice(0, 600))}</pre>`,
+        ]
+          .filter(Boolean)
+          .join("\n");
+        await Promise.all(
+          chats.map((c) =>
+            fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                chat_id: c.chat_id,
+                text: alertText,
+                parse_mode: "HTML",
+                disable_web_page_preview: true,
+              }),
+            }).catch(() => undefined)
+          )
+        );
+      }
+    } catch {
+      // Ignore Telegram alert errors so telemetry ingestion never fails.
+    }
+  }
+
   return json({ ok: true, reportId, createdAtUtc: createdAt }, 201);
 }
 
