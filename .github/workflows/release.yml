@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v1.0.69)'
+        description: 'Release tag (e.g. v1.0.70)'
         required: true
-        default: 'v1.0.69'
+        default: 'v1.0.70'
 
 permissions:
   contents: write
@@ -77,14 +77,14 @@ jobs:
 
           # Build .AppImage
           mkdir -p AppDir/usr/bin AppDir/usr/share/icons/hicolor/256x256/apps
-          cp build/bin/VesperLauncher AppDir/usr/bin/vesper-launcher
-          chmod +x AppDir/usr/bin/vesper-launcher
+          cp build/bin/VesperLauncher AppDir/usr/bin/VesperLauncher
+          chmod +x AppDir/usr/bin/VesperLauncher
           cp build/appicon.png AppDir/vesper-launcher.png
           cp build/appicon.png AppDir/usr/share/icons/hicolor/256x256/apps/vesper-launcher.png
           cat > AppDir/VesperLauncher.desktop <<EOF
           [Desktop Entry]
           Name=Vesper Launcher
-          Exec=vesper-launcher
+          Exec=VesperLauncher
           Icon=vesper-launcher
           Type=Application
           Categories=Game;
@@ -92,7 +92,7 @@ jobs:
           cat > AppDir/AppRun <<'EOF'
           #!/bin/sh
           HERE="$(dirname "$(readlink -f "$0")")"
-          exec "$HERE/usr/bin/vesper-launcher" "$@"
+          exec "$HERE/usr/bin/VesperLauncher" "$@"
           EOF
           chmod +x AppDir/AppRun
           curl -fL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" -o appimagetool.AppImage

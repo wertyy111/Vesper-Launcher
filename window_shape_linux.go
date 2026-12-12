@@ -23,6 +23,10 @@ static int g_wl_registry_inited = 0;
 static vesper_shape_rect g_last_rects[64];
 static int g_last_n = 0;
 
+static void vesper_set_app_identity(void) {
+    g_set_prgname("VesperLauncher");
+}
+
 static void vesper_bg_capabilities(void *data, struct ext_background_effect_manager_v1 *mgr, uint32_t flags) {
     (void)data;
     (void)mgr;
@@ -237,6 +241,10 @@ static void vesper_schedule_shape(int n, vesper_shape_rect *rects) {
 import "C"
 
 import "unsafe"
+
+func init() {
+	C.vesper_set_app_identity()
+}
 
 func applyWindowShape(rects []ShapeRect) {
 	n := len(rects)

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"runtime"
 	"time"
 
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
@@ -70,19 +71,21 @@ func (a *App) domReady(ctx context.Context) {
 		return
 	}
 
-	if wailsRuntime.WindowIsMaximised(ctx) {
-		wailsRuntime.WindowUnmaximise(ctx)
+	if runtime.GOOS != "linux" {
+		if wailsRuntime.WindowIsMaximised(ctx) {
+			wailsRuntime.WindowUnmaximise(ctx)
+		}
+		w := a.state.WindowWidth
+		h := a.state.WindowHeight
+		if w < state.MinWindowWidth || w > state.MaxWindowWidth {
+			w = state.DefaultWindowWidth
+		}
+		if h < state.MinWindowHeight || h > state.MaxWindowHeight {
+			h = state.DefaultWindowHeight
+		}
+		wailsRuntime.WindowSetSize(ctx, w, h)
+		wailsRuntime.WindowCenter(ctx)
 	}
-	w := a.state.WindowWidth
-	h := a.state.WindowHeight
-	if w < state.MinWindowWidth || w > state.MaxWindowWidth {
-		w = state.DefaultWindowWidth
-	}
-	if h < state.MinWindowHeight || h > state.MaxWindowHeight {
-		h = state.DefaultWindowHeight
-	}
-	wailsRuntime.WindowSetSize(ctx, w, h)
-	wailsRuntime.WindowCenter(ctx)
 	a.bridge.EmitSnapshot()
 
 	go func() {
