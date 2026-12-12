@@ -21,7 +21,7 @@ import (
 const DefaultRepoURL = "https://github.com/wertyy111/Vesper-Launcher"
 
 // AppVersion is the current launcher version (overridden at build time via -ldflags).
-var AppVersion = "1.0.71"
+var AppVersion = "1.0.72"
 
 type UpdateConfig struct {
 	Enabled           bool   `json:"Enabled"`
@@ -200,11 +200,13 @@ func (s *UpdateService) CheckUpdateContext(ctx context.Context) (*models.Updates
 						if manifestSnap == nil || isVersionNewer(latestVer, manifestSnap.Version) || (latestVer == manifestSnap.Version && (assetURL != "" || manifestSnap.DownloadUrl != "")) {
 							sha256Hash := ""
 							if manifestSnap != nil && latestVer == manifestSnap.Version {
-								sha256Hash = manifestSnap.Sha256
 								if assetURL == "" {
 									assetURL = manifestSnap.DownloadUrl
 									assetName = manifestSnap.AssetName
 									assetSize = manifestSnap.DownloadBytes
+								}
+								if assetName == manifestSnap.AssetName || assetURL == manifestSnap.DownloadUrl {
+									sha256Hash = manifestSnap.Sha256
 								}
 							}
 							snap := &models.UpdatesSnapshot{
@@ -283,6 +285,9 @@ func (s *UpdateService) DownloadAndApplyUpdate(snap models.UpdatesSnapshot, prog
 	exePath, err := os.Executable()
 	if err != nil {
 		return false, snap.ReleasePageUrl, err
+	}
+	if appImagePath := strings.TrimSpace(os.Getenv("APPIMAGE")); appImagePath != "" {
+		exePath = appImagePath
 	}
 
 	updatesDir := filepath.Join(platform.GetVesperConfigDir(), "updates")

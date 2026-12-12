@@ -140,14 +140,21 @@ func (b *BridgeService) SetContext(ctx context.Context) {
 	go b.initBackgroundTasks()
 }
 
+func currentExecutablePath() (string, error) {
+	if appImage := strings.TrimSpace(os.Getenv("APPIMAGE")); appImage != "" {
+		return appImage, nil
+	}
+	return os.Executable()
+}
+
 func cleanupPreviousUpdateBinary() {
-	if exePath, err := os.Executable(); err == nil && exePath != "" {
+	if exePath, err := currentExecutablePath(); err == nil && exePath != "" {
 		pkgUpdater.CleanupPreviousUpdate(exePath)
 	}
 }
 
 func (b *BridgeService) restartUpdatedExecutable() {
-	if exePath, exeErr := os.Executable(); exeErr == nil && exePath != "" {
+	if exePath, exeErr := currentExecutablePath(); exeErr == nil && exePath != "" {
 		time.Sleep(350 * time.Millisecond)
 		cmd := exec.Command(exePath, "--launch-main")
 		_ = cmd.Start()
@@ -248,7 +255,7 @@ func (b *BridgeService) handoffSplashToMain(ctx context.Context, extraArgs ...st
 		return
 	}
 
-	exePath, err := os.Executable()
+	exePath, err := currentExecutablePath()
 	if err != nil || exePath == "" {
 		return
 	}
