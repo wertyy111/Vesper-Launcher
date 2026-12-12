@@ -25,7 +25,7 @@
 
 ## Скачать (v1.0.68)
 
-Все актуальные сборки, установщики и `manifest.json` доступны на странице [Releases](https://github.com/wertyy111/Vesper-Launcher/releases/latest) и на сайте [vesper-launcher.pages.dev](https://vesper-launcher.pages.dev):
+Все актуальные сборки, установщики и `manifest.json` доступны на странице [Releases](https://github.com/wertyy111/Vesper-Launcher/releases/latest) и на сайте [wertyy111.github.io/Vesper-Launcher](https://wertyy111.github.io/Vesper-Launcher/) (зеркало: [vesper-launcher.pages.dev](https://vesper-launcher.pages.dev)):
 
 | Платформа | Прямая загрузка | Архив / Установщик |
 | :--- | :--- | :--- |
