@@ -85,11 +85,18 @@ type LauncherState struct {
 	Updates                 models.UpdatesSnapshot
 	News                    []models.NewsItem
 	InstalledProjects       map[string]string
+	StartupPhase            string
+	StartupMessage          string
+	StartupDetail           string
+	StartupProgress         float64
+	StartupIndeterminate    bool
+	StartupProgressText     string
 }
 
 func NewLauncherState() *LauncherState {
 	s := &LauncherState{
 		InstalledProjects:       make(map[string]string),
+		StartupPhase:            "ready",
 		ActiveSection:           "none",
 		ActiveSettingsTab:       "launcher",
 		AccountFormMode:         "login",
@@ -357,16 +364,31 @@ func (s *LauncherState) GetSnapshot() *models.HostSnapshot {
 		}
 	}
 
-	updatePercent := 100.0
+	phase := strings.TrimSpace(s.StartupPhase)
+	if phase == "" {
+		phase = "ready"
+	}
+	updateMsg := s.StartupMessage
+	if updateMsg == "" {
+		updateMsg = "Лаунчер готов"
+	}
+	updateDetail := s.StartupDetail
+	updatePercent := s.StartupProgress
+	if phase == "ready" {
+		updatePercent = 100.0
+	}
+	updateIndeterminate := s.StartupIndeterminate
+	updateProgressText := s.StartupProgressText
+
 	return &models.HostSnapshot{
-		Phase:        "ready",
+		Phase:        phase,
 		ErrorMessage: nil,
 		Update: models.UpdateProgress{
-			Message:         "Лаунчер готов",
-			DetailMessage:   "",
+			Message:         updateMsg,
+			DetailMessage:   updateDetail,
 			ProgressPercent: &updatePercent,
-			IsIndeterminate: false,
-			ProgressText:    "",
+			IsIndeterminate: updateIndeterminate,
+			ProgressText:    updateProgressText,
 		},
 		Launcher: &models.LauncherSnapshot{
 			ActiveSection:      s.ActiveSection,
@@ -396,6 +418,9 @@ func (s *LauncherState) GetSnapshot() *models.HostSnapshot {
 				InlineVersionLabel:       inlineLabel,
 				Versions:                 s.Versions,
 				AvailableVersions:        s.Versions,
+				InstalledModFiles:        scanInstalledModFiles(s.SelectedVersion),
+				InstalledResourcePacks:   scanInstalledContentFiles(s.SelectedVersion, "resourcepacks", []string{".zip"}, true),
+				InstalledShaders:         scanInstalledContentFiles(s.SelectedVersion, "shaderpacks", []string{".zip"}, true),
 			},
 			Account: func() models.AccountSnapshot {
 				accountMode := s.AccountFormMode
@@ -618,6 +643,20 @@ func (s *LauncherState) SetStatus(status, progress string, percent float64, inde
 	s.ProgressText = progress
 	s.ProgressPercent = percent
 	s.IsIndeterminate = indeterminate
+}
+
+func (s *LauncherState) SetStartupProgress(phase, msg, detail string, percent float64, indeterminate bool, progressText string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if phase == "" {
+		phase = "ready"
+	}
+	s.StartupPhase = phase
+	s.StartupMessage = msg
+	s.StartupDetail = detail
+	s.StartupProgress = percent
+	s.StartupIndeterminate = indeterminate
+	s.StartupProgressText = progressText
 }
 
 func (s *LauncherState) SetBusy(busy bool) {
@@ -967,6 +1006,55 @@ func (s *LauncherState) ScanInstalledFiles() []string {
 	return files
 }
 
+func scanInstalledModFiles(selectedVersion string) []models.InstalledModFile {
+	return scanInstalledContentFiles(selectedVersion, "mods", []string{".jar"}, false)
+}
+
+func scanInstalledContentFiles(selectedVersion, subDir string, exts []string, allowDirs bool) []models.InstalledModFile {
+	mcDir := platform.GetMinecraftDir()
+	targetDir := filepath.Join(mcDir, subDir)
+	if strings.HasPrefix(selectedVersion, "custom:") {
+		fileName := filepath.Base(strings.TrimPrefix(selectedVersion, "custom:"))
+		slug := strings.TrimSuffix(strings.TrimPrefix(fileName, "custom-"), ".json")
+		if slug != "" && slug != "." {
+			targetDir = filepath.Join(mcDir, "instances", slug, subDir)
+		}
+	}
+	entries, err := os.ReadDir(targetDir)
+	if err != nil {
+		return nil
+	}
+	var out []models.InstalledModFile
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasPrefix(name, ".") {
+			continue
+		}
+		lower := strings.ToLower(name)
+		if e.IsDir() {
+			if !allowDirs {
+				continue
+			}
+			if strings.HasSuffix(lower, ".disabled") {
+				out = append(out, models.InstalledModFile{FileName: name, Enabled: false})
+			} else {
+				out = append(out, models.InstalledModFile{FileName: name, Enabled: true})
+			}
+			continue
+		}
+		for _, ext := range exts {
+			if strings.HasSuffix(lower, ext) {
+				out = append(out, models.InstalledModFile{FileName: name, Enabled: true})
+				break
+			} else if strings.HasSuffix(lower, ext+".disabled") {
+				out = append(out, models.InstalledModFile{FileName: name, Enabled: false})
+				break
+			}
+		}
+	}
+	return out
+}
+
 func (s *LauncherState) getDecoratedModItemsLocked(installedFiles []string) []models.ModItem {
 	lowerFiles := make([]string, len(installedFiles))
 	for i, f := range installedFiles {
@@ -1060,6 +1148,22 @@ func (s *LauncherState) SetMods(items []models.ModItem, query, category, provide
 		s.ModProvider = provider
 	}
 	s.IsCatalogLoading = loading
+}
+
+func (s *LauncherState) AppendMods(more []models.ModItem) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	seen := make(map[string]bool, len(s.ModItems))
+	for _, it := range s.ModItems {
+		seen[it.ProjectId] = true
+	}
+	for _, it := range more {
+		if it.ProjectId != "" && !seen[it.ProjectId] {
+			seen[it.ProjectId] = true
+			s.ModItems = append(s.ModItems, it)
+		}
+	}
+	return len(s.ModItems)
 }
 
 func (s *LauncherState) SetFriends(friends []models.FriendEntry, requests []models.FriendRequest) {

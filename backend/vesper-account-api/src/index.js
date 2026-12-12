@@ -143,6 +143,14 @@ export async function handleFetch(request, inputEnv = {}) {
       return withCors(await handleRemoveFriend(request, env), origin);
     }
 
+    if (request.method === "POST" && url.pathname === "/api/v1/telemetry/errors") {
+      return withCors(await handlePostErrorReport(request, env), origin);
+    }
+
+    if (request.method === "GET" && url.pathname === "/api/v1/telemetry/errors") {
+      return withCors(await handleListErrorReports(url, env), origin);
+    }
+
     return json({ ok: false, error: "Not found" }, 404, origin);
   } catch (error) {
     return json(
@@ -2391,6 +2399,149 @@ function toBase64Url(bytes) {
     bin += String.fromCharCode(bytes[i]);
   }
   return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function clampTelemetryString(value, maxLen) {
+  if (typeof value !== "string") {
+    return "";
+  }
+  const trimmed = value.trim();
+  return trimmed.length > maxLen ? trimmed.slice(0, maxLen) : trimmed;
+}
+
+async function handlePostErrorReport(request, env) {
+  const rawBody = await request.text();
+  if (rawBody.length > 32768) {
+    return json({ ok: false, error: "Payload too large" }, 413);
+  }
+
+  let body = {};
+  if (rawBody.trim()) {
+    try {
+      body = JSON.parse(rawBody);
+    } catch {
+      return json({ ok: false, error: "Invalid JSON" }, 400);
+    }
+  }
+
+  const message = clampTelemetryString(body.message, 2000);
+  if (!message) {
+    return json({ ok: false, error: "Message is required" }, 400);
+  }
+
+  const reportId = "err_" + bytesToHex(crypto.getRandomValues(new Uint8Array(10)));
+  const createdAt = new Date().toISOString();
+  const appVersion = clampTelemetryString(body.appVersion, 48) || "unknown";
+  const osName = clampTelemetryString(body.os, 32) || "unknown";
+  const arch = clampTelemetryString(body.arch, 32) || "unknown";
+  const username = clampTelemetryString(body.username, 32);
+  const section = clampTelemetryString(body.section, 64);
+  const action = clampTelemetryString(body.action, 240);
+  const source = clampTelemetryString(body.source, 80) || "launcher";
+  const severityRaw = clampTelemetryString(body.severity, 24).toLowerCase();
+  const severity = severityRaw === "warn" || severityRaw === "warning" || severityRaw === "fatal" ? severityRaw : "error";
+  const stack = clampTelemetryString(body.stack, 4000);
+
+  const rawBreadcrumbs = Array.isArray(body.breadcrumbs) ? body.breadcrumbs.slice(-20) : [];
+  const safeBreadcrumbs = rawBreadcrumbs.map((item) => ({
+    at: clampTelemetryString(item?.at, 40),
+    section: clampTelemetryString(item?.section, 48),
+    action: clampTelemetryString(item?.action, 120),
+    detail: clampTelemetryString(item?.detail, 240),
+  }));
+
+  const contextObj = body.context && typeof body.context === "object" && !Array.isArray(body.context) ? body.context : {};
+  const safeContext = {};
+  for (const [k, v] of Object.entries(contextObj).slice(0, 16)) {
+    const lk = String(k).toLowerCase();
+    if (lk.includes("pass") || lk.includes("token") || lk.includes("secret") || lk.includes("auth")) {
+      continue;
+    }
+    safeContext[clampTelemetryString(k, 48)] = clampTelemetryString(String(v ?? ""), 240);
+  }
+
+  await env.DB.prepare(
+    `INSERT INTO error_reports (
+      report_id, created_at_utc, app_version, os, arch, username,
+      section, action, source, severity, message, stack, breadcrumbs_json, context_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  )
+    .bind(
+      reportId,
+      createdAt,
+      appVersion,
+      osName,
+      arch,
+      username || null,
+      section || null,
+      action || null,
+      source,
+      severity,
+      message,
+      stack || null,
+      JSON.stringify(safeBreadcrumbs),
+      JSON.stringify(safeContext)
+    )
+    .run();
+
+  return json({ ok: true, reportId, createdAtUtc: createdAt }, 201);
+}
+
+async function handleListErrorReports(url, env) {
+  const rawLimit = Number(url.searchParams.get("limit") || 50);
+  const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(100, Math.floor(rawLimit))) : 50;
+  const sourceFilter = clampTelemetryString(url.searchParams.get("source"), 80);
+
+  const stmt = sourceFilter
+    ? env.DB.prepare(
+        `SELECT report_id, created_at_utc, app_version, os, arch, username, section, action,
+                source, severity, message, stack, breadcrumbs_json, context_json
+           FROM error_reports
+          WHERE source = ?
+          ORDER BY id DESC
+          LIMIT ?`
+      ).bind(sourceFilter, limit)
+    : env.DB.prepare(
+        `SELECT report_id, created_at_utc, app_version, os, arch, username, section, action,
+                source, severity, message, stack, breadcrumbs_json, context_json
+           FROM error_reports
+          ORDER BY id DESC
+          LIMIT ?`
+      ).bind(limit);
+
+  const { results } = await stmt.all();
+  const reports = (results || []).map((row) => {
+    let breadcrumbs = [];
+    let context = {};
+    try {
+      breadcrumbs = row.breadcrumbs_json ? JSON.parse(row.breadcrumbs_json) : [];
+    } catch {
+      breadcrumbs = [];
+    }
+    try {
+      context = row.context_json ? JSON.parse(row.context_json) : {};
+    } catch {
+      context = {};
+    }
+    return {
+      reportId: row.report_id,
+      createdAtUtc: row.created_at_utc,
+      appVersion: row.app_version,
+      os: row.os,
+      arch: row.arch,
+      username: row.username || "",
+      section: row.section || "",
+      action: row.action || "",
+      source: row.source,
+      severity: row.severity,
+      message: row.message,
+      stack: row.stack || "",
+      breadcrumbs,
+      context,
+    };
+  });
+
+  return json({ ok: true, count: reports.length, reports }, 200);
 }
 
 function json(payload, status = 200, origin = "*") {

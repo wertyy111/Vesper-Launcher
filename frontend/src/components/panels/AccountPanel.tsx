@@ -2,6 +2,7 @@ import { photinoBridge } from '../../bridge';
 import type { PanelRenderProps } from '../../types';
 import { AvatarImage } from '../common/AvatarImage';
 import { PanelHeader } from '../common/PanelHeader';
+import { StatusGlyph } from '../common/StatusGlyph';
 
 const accountText = {
   title: 'Аккаунт Vesper',
@@ -19,8 +20,6 @@ const accountText = {
   enterPassword: 'Введите пароль',
   createAccount: 'Создать аккаунт',
   signIn: 'Войти',
-  offlinePlay: 'Играть офлайн',
-  microsoftSignIn: 'Войти через Microsoft',
 };
 
 export function AccountPanel({ launcher, accountForm, setAccountForm, setAccountDirty, submitAccount }: PanelRenderProps) {
@@ -32,23 +31,19 @@ export function AccountPanel({ launcher, accountForm, setAccountForm, setAccount
   const isSubmitting = Boolean(account.isSubmitting);
   const msaCode = String(account.microsoftDeviceCode || '').trim();
   const msaUri = String(account.microsoftVerificationUri || '').trim();
-
-  const submitOffline = () => {
-    const targetNick = String(accountForm.username || '').trim();
-    setAccountDirty(false);
-    photinoBridge.sendCommand('account.submit', {
-      mode: 'offline',
-      username: targetNick,
-      password: '',
-    });
-    setAccountForm((prev: any) => ({ ...prev, password: '' }));
-  };
+  const feedbackText = statusError || statusMessage;
+  const feedbackKind: 'error' | 'cloud' | 'info' = statusError ? 'error' : 'info';
+  const isAvatarFeedback = Boolean(
+    feedbackText &&
+    (account.mode === 'summary' || /аватар|облак/i.test(feedbackText))
+  );
+  const isFormFeedback = Boolean(feedbackText && !isAvatarFeedback && !msaCode);
 
   return (
     <>
       <PanelHeader title={accountText.title} subtitle={account.accountStateText} />
 
-      <div className="avatar-summary account-avatar-summary">
+      <div className="avatar-summary account-avatar-summary vesper-badge-anchor">
         <AvatarImage
           className="avatar-preview"
           url={account.avatarUrl}
@@ -59,53 +54,41 @@ export function AccountPanel({ launcher, accountForm, setAccountForm, setAccount
           <h3>{nickname || accountText.noAccount}</h3>
           <p>{account.hasAuthenticatedSession ? String(account.accountStateText || accountText.cloudActive) : accountText.sessionInactive}</p>
         </div>
+        {isAvatarFeedback ? (
+          <StatusGlyph
+            kind={feedbackKind}
+            tooltip={feedbackText}
+            role={statusError ? 'alert' : 'status'}
+          />
+        ) : null}
       </div>
 
-      {statusError ? (
-        <div
-          role="alert"
-          style={{
-            marginBottom: '12px',
-            padding: '10px 14px',
-            borderRadius: '14px',
-            background: 'rgba(229, 57, 53, 0.18)',
-            border: '1px solid rgba(255, 110, 110, 0.4)',
-            color: '#ffd6d6',
-            fontSize: '12px',
-            lineHeight: 1.4,
-          }}
-        >
-          {statusError}
-        </div>
-      ) : null}
-
-      {!statusError && statusMessage ? (
+      {msaCode ? (
         <div
           style={{
-            marginBottom: '12px',
-            padding: '10px 14px',
-            borderRadius: '14px',
-            background: 'rgba(120, 195, 255, 0.14)',
-            border: '1px solid rgba(155, 215, 255, 0.3)',
-            color: '#e2f2ff',
+            marginBottom: '10px',
+            padding: '8px 12px',
+            borderRadius: '12px',
+            background: 'var(--c2-accent-soft)',
+            border: '1px solid var(--c2-border-strong)',
+            color: 'var(--c2-fg)',
             fontSize: '12px',
-            lineHeight: 1.4,
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            flexWrap: 'wrap',
           }}
         >
-          <div>{statusMessage}</div>
-          {msaCode ? (
-            <div style={{ marginTop: '6px', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-              <strong style={{ letterSpacing: '1.5px', fontSize: '14px', color: '#fff' }}>{msaCode}</strong>
-              {msaUri ? (
-                <button
-                  type="button"
-                  className="chip-button"
-                  onClick={() => photinoBridge.sendCommand('shell.openexternalurl', { url: msaUri })}
-                >
-                  Открыть ссылку
-                </button>
-              ) : null}
-            </div>
+          <span title={statusMessage}>🔑</span>
+          <strong style={{ letterSpacing: '1.5px', fontSize: '14px', color: 'var(--c2-fg)' }}>{msaCode}</strong>
+          {msaUri ? (
+            <button
+              type="button"
+              className="chip-button"
+              onClick={() => photinoBridge.sendCommand('shell.openexternalurl', { url: msaUri })}
+            >
+              Открыть
+            </button>
           ) : null}
         </div>
       ) : null}
@@ -137,10 +120,9 @@ export function AccountPanel({ launcher, accountForm, setAccountForm, setAccount
         </div>
       ) : (
         <div className="stack-layout account-panel-v2">
-          <div className={`account-segmented-toggle left-liquid-glass-button settings-liquid-glass-button ${accountForm.mode === 'login' ? 'is-left-active' : 'is-right-active'}`} role="group">
-            <span className="settings-liquid-glass-layer liquid-glass-layer" aria-hidden="true" />
+          <div className={`account-segmented-toggle ${accountForm.mode === 'login' ? 'is-left-active' : 'is-right-active'}`} role="group">
             <button
-              className={accountForm.mode === 'login' ? 'active left-liquid-glass-content' : 'left-liquid-glass-content'}
+              className={accountForm.mode === 'login' ? 'active' : ''}
               onClick={() => {
                 setAccountDirty(false);
                 setAccountForm((previous: any) => ({ ...previous, mode: 'login', password: '' }));
@@ -151,7 +133,7 @@ export function AccountPanel({ launcher, accountForm, setAccountForm, setAccount
               {accountText.login}
             </button>
             <button
-              className={accountForm.mode === 'register' ? 'active left-liquid-glass-content' : 'left-liquid-glass-content'}
+              className={accountForm.mode === 'register' ? 'active' : ''}
               onClick={() => {
                 setAccountDirty(false);
                 setAccountForm((previous: any) => ({ ...previous, mode: 'register', password: '' }));
@@ -210,37 +192,25 @@ export function AccountPanel({ launcher, accountForm, setAccountForm, setAccount
           {(() => {
             const label = accountForm.mode === 'register' ? accountText.createAccount : accountText.signIn;
             return (
-              <button
-                className="primary-button"
-                disabled={isSubmitting}
-                onClick={submitAccount}
-                type="button"
-              >
-                {isSubmitting ? 'Подождите...' : label}
-              </button>
+              <div className="vesper-badge-anchor" style={{ display: 'grid' }}>
+                <button
+                  className="primary-button"
+                  disabled={isSubmitting}
+                  onClick={submitAccount}
+                  type="button"
+                >
+                  {isSubmitting ? 'Подождите...' : label}
+                </button>
+                {isFormFeedback ? (
+                  <StatusGlyph
+                    kind={feedbackKind}
+                    tooltip={feedbackText}
+                    role={statusError ? 'alert' : 'status'}
+                  />
+                ) : null}
+              </div>
             );
           })()}
-
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-            <button
-              className="subtle-button"
-              style={{ flex: 1 }}
-              disabled={isSubmitting}
-              onClick={submitOffline}
-              type="button"
-            >
-              {accountText.offlinePlay}
-            </button>
-            <button
-              className="subtle-button"
-              style={{ flex: 1 }}
-              disabled={isSubmitting}
-              onClick={() => photinoBridge.sendCommand('account.microsoft')}
-              type="button"
-            >
-              {accountText.microsoftSignIn}
-            </button>
-          </div>
 
           {recentUsernames.length > 0 ? (
             <div className="chip-group">

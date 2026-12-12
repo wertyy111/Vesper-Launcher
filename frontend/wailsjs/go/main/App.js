@@ -9,3 +9,7 @@ export function SendCommand(arg1, arg2) {
 export function SendMessage(arg1) {
   return window['go']['main']['App']['SendMessage'](arg1);
 }
+
+export function SetWindowShape(arg1) {
+  return window['go']['main']['App']['SetWindowShape'](arg1);
+}

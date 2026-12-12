@@ -81,19 +81,27 @@ type VersionOption struct {
 	IsInstalled bool   `json:"isInstalled"`
 }
 
+type InstalledModFile struct {
+	FileName string `json:"fileName"`
+	Enabled  bool   `json:"enabled"`
+}
+
 type MainSnapshot struct {
-	Nickname                 string          `json:"nickname"`
-	StatusText               string          `json:"statusText"`
-	ProgressText             string          `json:"progressText"`
-	ProgressOverlayText      string          `json:"progressOverlayText"`
-	ProgressPercent          float64         `json:"progressPercent"`
-	IsProgressIndeterminate  bool            `json:"isProgressIndeterminate"`
-	LaunchButtonText         string          `json:"launchButtonText"`
-	IsVersionOperationActive bool            `json:"isVersionOperationActive"`
-	SelectedVersionKey       string          `json:"selectedVersionKey"`
-	InlineVersionLabel       string          `json:"inlineVersionLabel"`
-	Versions                 []VersionOption `json:"versions"`
-	AvailableVersions        []VersionOption `json:"availableVersions"`
+	Nickname                 string             `json:"nickname"`
+	StatusText               string             `json:"statusText"`
+	ProgressText             string             `json:"progressText"`
+	ProgressOverlayText      string             `json:"progressOverlayText"`
+	ProgressPercent          float64            `json:"progressPercent"`
+	IsProgressIndeterminate  bool               `json:"isProgressIndeterminate"`
+	LaunchButtonText         string             `json:"launchButtonText"`
+	IsVersionOperationActive bool               `json:"isVersionOperationActive"`
+	SelectedVersionKey       string             `json:"selectedVersionKey"`
+	InlineVersionLabel       string             `json:"inlineVersionLabel"`
+	Versions                 []VersionOption    `json:"versions"`
+	AvailableVersions        []VersionOption    `json:"availableVersions"`
+	InstalledModFiles        []InstalledModFile `json:"installedModFiles"`
+	InstalledResourcePacks   []InstalledModFile `json:"installedResourcePacks"`
+	InstalledShaders         []InstalledModFile `json:"installedShaders"`
 }
 
 type AccountSnapshot struct {

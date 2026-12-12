@@ -2,6 +2,8 @@ package mods
 
 import (
 	"testing"
+
+	"vesper-launcher/internal/models"
 )
 
 func TestCleanGameVersionAndLoader(t *testing.T) {
@@ -45,5 +47,26 @@ func TestSearchCurseForge(t *testing.T) {
 	filtered := SearchCurseForge("JEI", "Моды")
 	if len(filtered) != 1 || filtered[0].ProjectId != "cf-jei" {
 		t.Fatalf("expected JEI to be found in mods")
+	}
+}
+
+func TestModrinthClientSearchCache(t *testing.T) {
+	c := NewModrinthClient()
+	if _, ok := c.TryCachedSearch("sodium", "Моды", "fabric-1.21.4", "", 40); ok {
+		t.Fatalf("expected cache miss on fresh client")
+	}
+
+	sample := []models.ModItem{{ProjectId: "AANobbMI", DisplayName: "Sodium"}}
+	c.storeSearchCache("sodium", "Моды", "fabric-1.21.4", "", 40, sample)
+
+	got, ok := c.TryCachedSearch(" SODIUM ", "Моды", "1.21.4-fabric", "", 40)
+	if !ok || len(got) != 1 || got[0].ProjectId != "AANobbMI" {
+		t.Fatalf("expected normalized cache hit, got ok=%v items=%+v", ok, got)
+	}
+	// Mutating returned slice must not mutate cached copy
+	got[0].DisplayName = "mutated"
+	got2, ok2 := c.TryCachedSearch("sodium", "Моды", "fabric-1.21.4", "", 40)
+	if !ok2 || got2[0].DisplayName != "Sodium" {
+		t.Fatalf("expected isolated copy from cache, got %+v", got2)
 	}
 }

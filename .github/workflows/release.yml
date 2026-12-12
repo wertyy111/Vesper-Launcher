@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v1.0.67)'
+        description: 'Release tag (e.g. v1.0.68)'
         required: true
-        default: 'v1.0.67'
+        default: 'v1.0.68'
 
 permissions:
   contents: write
@@ -41,15 +41,39 @@ jobs:
       - name: Install Wails CLI
         run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.0
 
-      - name: Build Wails Binary (Linux)
+      - name: Build Wails Binary & Packages (Linux)
         run: |
           export PATH="$HOME/go/bin:$PATH"
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VER="${TAG#v}"
           cd frontend && npm ci && npm run build && cd ..
-          wails build -tags "webkit2_41"
+          wails build -tags "webkit2_41" -ldflags "-X vesper-launcher/internal/updater.AppVersion=$VER"
           mkdir -p dist
           cp build/bin/VesperLauncher dist/VesperLauncher-linux-amd64
           chmod +x dist/VesperLauncher-linux-amd64
           tar -czf dist/VesperLauncher-linux-amd64.tar.gz -C build/bin VesperLauncher
+
+          # Build .deb package
+          mkdir -p deb_pkg/DEBIAN deb_pkg/usr/local/bin deb_pkg/usr/share/applications
+          cp build/bin/VesperLauncher deb_pkg/usr/local/bin/vesper-launcher
+          chmod 0755 deb_pkg/usr/local/bin/vesper-launcher
+          cat > deb_pkg/DEBIAN/control <<EOF
+          Package: vesper-launcher
+          Version: $VER
+          Section: games
+          Priority: optional
+          Architecture: amd64
+          Maintainer: Vesper Team <contact@vesperlauncher.org>
+          Description: Vesper Launcher for Minecraft (Go + Wails)
+          EOF
+          cat > deb_pkg/usr/share/applications/vesper-launcher.desktop <<EOF
+          [Desktop Entry]
+          Name=Vesper Launcher
+          Exec=/usr/local/bin/vesper-launcher
+          Type=Application
+          Categories=Game;
+          EOF
+          dpkg-deb --build deb_pkg "dist/vesper-launcher_${VER}_amd64.deb"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -82,11 +106,13 @@ jobs:
         shell: pwsh
         run: |
           $env:Path = "$env:USERPROFILE\go\bin;" + $env:Path
+          $tag = "${{ github.event.inputs.tag || github.ref_name }}"
+          $ver = $tag.TrimStart('v')
           Set-Location frontend
           npm ci
           npm run build
           Set-Location ..
-          wails build
+          wails build -ldflags "-X vesper-launcher/internal/updater.AppVersion=$ver"
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item build/bin/VesperLauncher.exe dist/VesperLauncher-windows-amd64.exe
           Compress-Archive -Path build/bin/VesperLauncher.exe -DestinationPath dist/VesperLauncher-windows-amd64.zip -Force
@@ -125,12 +151,15 @@ jobs:
       - name: Install Wails CLI
         run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.0
 
-      - name: Build Wails App & DMG (macOS ${{ matrix.arch }})
+      - name: Build Wails App, ZIP & DMG (macOS ${{ matrix.arch }})
         run: |
           export PATH="$HOME/go/bin:$PATH"
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VER="${TAG#v}"
           cd frontend && npm ci && npm run build && cd ..
-          wails build -platform "${{ matrix.wails_platform }}"
+          wails build -platform "${{ matrix.wails_platform }}" -ldflags "-X vesper-launcher/internal/updater.AppVersion=$VER"
           mkdir -p dist dmg_stage
+          ditto -c -k --sequesterRsrc --keepParent build/bin/VesperLauncher.app "dist/VesperLauncher-darwin-${{ matrix.arch }}.zip"
           cp -R build/bin/VesperLauncher.app dmg_stage/
           ln -s /Applications dmg_stage/Applications
           hdiutil create -volname "Vesper Launcher" -srcfolder dmg_stage -ov -format UDZO "dist/VesperLauncher-darwin-${{ matrix.arch }}.dmg"
@@ -138,7 +167,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: dist-darwin-${{ matrix.arch }}
-          path: dist/*.dmg
+          path: dist/*
 
   publish-release:
     name: Publish GitHub Release & Manifest

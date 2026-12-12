@@ -11,13 +11,16 @@ import (
 	_ "image/jpeg"
 	"image/png"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pkg/browser"
@@ -31,19 +34,27 @@ import (
 	"vesper-launcher/internal/platform"
 	"vesper-launcher/internal/skins"
 	"vesper-launcher/internal/state"
+	"vesper-launcher/internal/telemetry"
 	"vesper-launcher/internal/updater"
+	pkgUpdater "vesper-launcher/pkg/updater"
 )
 
 type BridgeService struct {
-	ctx          context.Context
-	state        *state.LauncherState
-	account      *account.VesperAccountService
-	msaAuth      *auth.MicrosoftAuthService
-	msaMu        sync.RWMutex
-	msaSession   *auth.MicrosoftSession
-	skinRegistry *skins.Registry
-	modsClient   *mods.ModrinthClient
-	updaterSvc   *updater.UpdateService
+	ctx             context.Context
+	state           *state.LauncherState
+	account         *account.VesperAccountService
+	msaAuth         *auth.MicrosoftAuthService
+	msaMu           sync.RWMutex
+	msaSession      *auth.MicrosoftSession
+	skinRegistry    *skins.Registry
+	modsClient      *mods.ModrinthClient
+	updaterSvc      *updater.UpdateService
+	telemetry       *telemetry.Reporter
+	splashMode      bool
+	skipUpdateCheck bool
+	splashReadyURL  string
+	splashReadyOnce sync.Once
+	searchSeq       atomic.Uint64
 }
 
 func NewBridgeService(s *state.LauncherState) *BridgeService {
@@ -52,7 +63,7 @@ func NewBridgeService(s *state.LauncherState) *BridgeService {
 		msaAuth:      auth.NewMicrosoftAuthService(),
 		skinRegistry: skins.NewRegistry(),
 		modsClient:   mods.NewModrinthClient(),
-		updaterSvc:   updater.NewUpdateService("1.0.67"),
+		updaterSvc:   updater.NewUpdateService(updater.AppVersion),
 	}
 
 	b.account = account.NewVesperAccountService(func(nick, avatar string, friends []models.FriendEntry, requests []models.FriendRequest) {
@@ -62,6 +73,7 @@ func NewBridgeService(s *state.LauncherState) *BridgeService {
 		}
 		b.EmitSnapshot()
 	})
+	b.telemetry = telemetry.NewReporter(updater.AppVersion, b.account.APIBaseURL())
 
 	b.account.SetCallbacks(
 		func(cloudSkin *account.CloudSkinInfo) {
@@ -91,24 +103,219 @@ func NewBridgeService(s *state.LauncherState) *BridgeService {
 	return b
 }
 
+func (b *BridgeService) SetSplashOptions(splashMode, skipUpdateCheck bool, splashReadyURL string) {
+	b.splashMode = splashMode
+	b.skipUpdateCheck = skipUpdateCheck
+	b.splashReadyURL = strings.TrimSpace(splashReadyURL)
+}
+
+func (b *BridgeService) NotifySplashReady() {
+	if b.splashReadyURL == "" {
+		return
+	}
+	targetURL := b.splashReadyURL
+	b.splashReadyOnce.Do(func() {
+		go func() {
+			client := &http.Client{Timeout: 1200 * time.Millisecond}
+			if resp, err := client.Get(targetURL); err == nil {
+				_ = resp.Body.Close()
+			}
+		}()
+	})
+}
+
 func (b *BridgeService) SetContext(ctx context.Context) {
 	b.ctx = ctx
+	cleanupPreviousUpdateBinary()
+	if b.splashMode {
+		b.state.SetStartupProgress("splash-checking", "Проверяем обновления...", "Подключаемся к серверу обновлений...", 0, true, "Проверка...")
+		b.EmitSnapshot()
+		go b.runSplashStartupPipeline(ctx)
+		return
+	}
+
+	b.state.SetStartupProgress("ready", "Лаунчер готов", "", 100, false, "")
+	b.EmitSnapshot()
 	go b.account.StartBackgroundLoop(ctx)
 	go b.initBackgroundTasks()
 }
 
-func (b *BridgeService) initBackgroundTasks() {
-	b.refreshVersionCatalog()
-	b.searchMods("", "Моды", "modrinth")
+func cleanupPreviousUpdateBinary() {
+	if exePath, err := os.Executable(); err == nil && exePath != "" {
+		pkgUpdater.CleanupPreviousUpdate(exePath)
+	}
+}
 
-	if up, err := b.updaterSvc.CheckUpdate(); err == nil && up != nil {
+func (b *BridgeService) restartUpdatedExecutable() {
+	if exePath, exeErr := os.Executable(); exeErr == nil && exePath != "" {
+		time.Sleep(350 * time.Millisecond)
+		cmd := exec.Command(exePath, "--launch-main")
+		_ = cmd.Start()
+		if b.ctx != nil {
+			wailsRuntime.Quit(b.ctx)
+		}
+	}
+}
+
+func waitSplashMinimumDuration(ctx context.Context, startedAt time.Time, minDuration time.Duration) bool {
+	remaining := minDuration - time.Since(startedAt)
+	if remaining <= 0 {
+		return ctx.Err() == nil
+	}
+	timer := time.NewTimer(remaining)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return ctx.Err() == nil
+	}
+}
+
+func (b *BridgeService) runSplashStartupPipeline(ctx context.Context) {
+	startedAt := time.Now()
+
+	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	up, err := b.updaterSvc.CheckUpdateContext(checkCtx)
+	cancel()
+
+	if ctx.Err() != nil {
+		return
+	}
+
+	if err == nil && up != nil {
 		b.state.SetUpdates(*up)
 		if news := b.updaterSvc.CachedNews(); len(news) > 0 {
 			b.state.SetNews(news)
 		}
+
+		if up.IsAvailable && b.updaterSvc.IsAutoUpdatableAsset(*up) {
+			title := fmt.Sprintf("Обновление до v%s...", up.Version)
+			b.state.SetStartupProgress("splash-updating", title, "Скачивание обновления...", 0, false, "0%")
+			b.EmitSnapshot()
+
+			lastPct := -1
+			applied, _, dlErr := b.updaterSvc.DownloadAndApplyUpdate(*up, func(pct int) {
+				if pct == lastPct || ctx.Err() != nil {
+					return
+				}
+				lastPct = pct
+				b.state.SetStartupProgress(
+					"splash-updating",
+					title,
+					fmt.Sprintf("Загружаем новую версию (%d%%)...", pct),
+					float64(pct),
+					false,
+					fmt.Sprintf("%d%%", pct),
+				)
+				b.EmitSnapshot()
+			})
+
+			if ctx.Err() != nil {
+				return
+			}
+
+			if dlErr != nil {
+				b.reportTelemetry("updater.startup", "error", "Автообновление при запуске ("+up.Version+")", dlErr.Error(), "", map[string]string{
+					"targetVersion": up.Version,
+					"assetName":     up.AssetName,
+				})
+			} else if applied {
+				b.state.SetStartupProgress("splash-updating", "Обновление установлено!", "Перезапуск лаунчера...", 100, false, "100%")
+				b.EmitSnapshot()
+				time.Sleep(300 * time.Millisecond)
+				b.handoffSplashToMain(ctx, "--skip-update-check")
+				return
+			}
+		}
 	}
 
+	if !waitSplashMinimumDuration(ctx, startedAt, 1100*time.Millisecond) {
+		return
+	}
+
+	detail := "Обновлений нет. Открываем интерфейс..."
+	if err != nil {
+		detail = "Сервер обновлений недоступен. Запускаем лаунчер..."
+	}
+	b.state.SetStartupProgress("splash-launching", "Запуск лаунчера...", detail, 100, false, "Готово")
 	b.EmitSnapshot()
+	b.handoffSplashToMain(ctx)
+}
+
+func (b *BridgeService) handoffSplashToMain(ctx context.Context, extraArgs ...string) {
+	if ctx.Err() != nil {
+		return
+	}
+
+	exePath, err := os.Executable()
+	if err != nil || exePath == "" {
+		return
+	}
+
+	args := append([]string{"--launch-main"}, extraArgs...)
+	readyCh := make(chan struct{})
+	var srv *http.Server
+
+	if ln, listenErr := net.Listen("tcp", "127.0.0.1:0"); listenErr == nil {
+		var readyOnce sync.Once
+		mux := http.NewServeMux()
+		mux.HandleFunc("/ready", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			readyOnce.Do(func() { close(readyCh) })
+		})
+		srv = &http.Server{Handler: mux}
+		go func() {
+			_ = srv.Serve(ln)
+		}()
+		args = append(args, "--splash-ready-url=http://"+ln.Addr().String()+"/ready")
+	}
+
+	cmd := exec.Command(exePath, args...)
+	if startErr := cmd.Start(); startErr != nil {
+		if srv != nil {
+			_ = srv.Close()
+		}
+		b.state.SetStartupProgress("splash-checking", "Не удалось запустить лаунчер", startErr.Error(), 0, false, "Ошибка")
+		b.EmitSnapshot()
+		return
+	}
+
+	// Keep the splash visible briefly until the main window signals UI readiness.
+	waitTimer := time.NewTimer(2600 * time.Millisecond)
+	select {
+	case <-readyCh:
+	case <-waitTimer.C:
+	case <-ctx.Done():
+	}
+	waitTimer.Stop()
+
+	if srv != nil {
+		_ = srv.Close()
+	}
+	if b.ctx != nil {
+		wailsRuntime.Quit(b.ctx)
+	}
+}
+
+func (b *BridgeService) initBackgroundTasks() {
+	go b.refreshVersionCatalog()
+	go b.searchMods("", "Моды", "modrinth")
+	if b.skipUpdateCheck {
+		return
+	}
+
+	startupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	up, err := b.updaterSvc.CheckUpdateContext(startupCtx)
+	cancel()
+
+	if err == nil && up != nil {
+		b.state.SetUpdates(*up)
+		if news := b.updaterSvc.CachedNews(); len(news) > 0 {
+			b.state.SetNews(news)
+		}
+		b.EmitSnapshot()
+	}
 }
 
 func (b *BridgeService) handleCloudSkinSync(cloudSkin *account.CloudSkinInfo) {
@@ -248,6 +455,34 @@ func (b *BridgeService) buildVersionCatalog(manifest *minecraft.VersionManifestV
 		}
 		opt.IsInstalled = isInstalled
 		catalog = append(catalog, opt)
+	}
+
+	for _, mp := range listInstalledModpacks(mcDir) {
+		isReady := true
+		if mp.LaunchVersionID != "" {
+			target := strings.ToLower(mp.LaunchVersionID)
+			isReady = installedMap[target]
+			if !isReady {
+				for k := range installedMap {
+					if strings.Contains(k, mp.MCVersion) &&
+						((strings.HasPrefix(target, "forge-") && strings.Contains(k, "forge")) ||
+							(strings.HasPrefix(target, "fabric-") && strings.Contains(k, "fabric")) ||
+							(strings.HasPrefix(target, "neoforge-") && strings.Contains(k, "neoforge"))) {
+						isReady = true
+						break
+					}
+				}
+			}
+		}
+		if !seen[strings.ToLower(mp.Key)] {
+			seen[strings.ToLower(mp.Key)] = true
+			catalog = append(catalog, models.VersionOption{
+				Key:         mp.Key,
+				DisplayName: mp.DisplayName,
+				Category:    "modpack",
+				IsInstalled: isReady,
+			})
+		}
 	}
 
 	type loaderSpec struct {
@@ -453,25 +688,36 @@ func (b *BridgeService) refreshVersionCatalog() {
 }
 
 func (b *BridgeService) searchMods(query, category, provider string) {
+	seq := b.searchSeq.Add(1)
+
+	if strings.EqualFold(provider, "curseforge") {
+		items := mods.SearchCurseForge(query, category)
+		b.state.SetMods(items, query, category, provider, false)
+		b.EmitSnapshot()
+		return
+	}
+
+	selectedVer := resolveLaunchVersionID(platform.GetMinecraftDir(), b.state.SelectedVersion)
+	if cached, ok := b.modsClient.TryCachedSearch(query, category, selectedVer, "", 40); ok {
+		b.state.SetMods(cached, query, category, provider, false)
+		b.EmitSnapshot()
+		return
+	}
+
 	b.state.SetMods(b.state.ModItems, query, category, provider, true)
 	b.EmitSnapshot()
 
 	go func() {
-		defer func() {
-			b.state.SetMods(b.state.ModItems, query, category, provider, false)
-			b.EmitSnapshot()
-		}()
-
-		if strings.EqualFold(provider, "curseforge") {
-			items := mods.SearchCurseForge(query, category)
-			b.state.SetMods(items, query, category, provider, false)
+		items, err := b.modsClient.Search(query, category, selectedVer, "", 40)
+		if b.searchSeq.Load() != seq {
 			return
 		}
-
-		items, err := b.modsClient.Search(query, category, b.state.SelectedVersion, "", 40)
-		if err == nil && len(items) > 0 {
+		if err == nil {
 			b.state.SetMods(items, query, category, provider, false)
+		} else {
+			b.state.SetMods(b.state.ModItems, query, category, provider, false)
 		}
+		b.EmitSnapshot()
 	}()
 }
 
@@ -485,11 +731,95 @@ func (b *BridgeService) EmitSnapshot() {
 		"data": snap,
 	}
 	wailsRuntime.EventsEmit(b.ctx, "vesper:message", envelope)
-	wailsRuntime.EventsEmit(b.ctx, "snapshot", snap)
+}
+
+func (b *BridgeService) recordTelemetryBreadcrumb(norm string, payload map[string]any) {
+	if b.telemetry == nil {
+		return
+	}
+	section := ""
+	action := ""
+	detail := ""
+	switch norm {
+	case "shell.opensection":
+		if sec, _ := payload["section"].(string); sec != "" {
+			section = sec
+			action = "Открыл раздел"
+			detail = sec
+		}
+	case "shell.closesection":
+		section = "main"
+		action = "Закрыл боковую панель"
+	case "main.selectversionkey":
+		section = "main"
+		key, _ := payload["key"].(string)
+		action = "Выбрал версию Minecraft"
+		detail = key
+	case "main.deleteversion":
+		section = "main"
+		key, _ := payload["key"].(string)
+		action = "Удалил версию Minecraft"
+		detail = key
+	case "main.launch":
+		section = "main"
+		action = "Нажал Запуск / Установить"
+		detail = b.state.SelectedVersion
+	case "mods.setsearch":
+		section = "mods"
+		q, _ := payload["value"].(string)
+		action = "Искал моды"
+		detail = q
+	case "mods.selectcategory":
+		section = "mods"
+		cat, _ := payload["category"].(string)
+		action = "Переключил категорию модов"
+		detail = cat
+	case "mods.setprovider":
+		section = "mods"
+		prov, _ := payload["value"].(string)
+		action = "Сменил источник модов"
+		detail = prov
+	case "mods.installversion", "mods.toggleitem":
+		section = "mods"
+		pid, _ := payload["projectId"].(string)
+		action = "Установка/удаление дополнения"
+		detail = pid
+	case "account.submit":
+		section = "account"
+		mode, _ := payload["mode"].(string)
+		action = "Отправил форму аккаунта"
+		detail = mode
+	case "account.logout":
+		section = "account"
+		action = "Вышел из аккаунта"
+	case "account.pickavatar":
+		section = "account"
+		action = "Сменил аватар"
+	case "skin.importdialog", "skin.apply", "skin.reset":
+		section = "skin"
+		action = "Изменил скин (" + norm + ")"
+	case "friends.add", "friends.respond", "friends.remove":
+		section = "friends"
+		action = "Действие с друзьями (" + norm + ")"
+	case "updates.check", "updates.install":
+		section = "updates"
+		action = "Проверка/установка обновления (" + norm + ")"
+	}
+	if action != "" {
+		b.telemetry.RecordAction(section, action, detail)
+	}
+}
+
+func (b *BridgeService) reportTelemetry(source, severity, actionHint, message, stack string, ctx map[string]string) {
+	if b.telemetry == nil {
+		return
+	}
+	b.telemetry.ReportError(source, severity, actionHint, message, stack, b.state.Nickname, ctx)
 }
 
 func (b *BridgeService) HandleCommand(command string, payload map[string]any) error {
 	norm := strings.TrimSpace(strings.ToLower(command))
+	b.recordTelemetryBreadcrumb(norm, payload)
 
 	switch norm {
 	case "host.requestsnapshot", "bridge.requestsnapshot":
@@ -528,9 +858,206 @@ func (b *BridgeService) HandleCommand(command string, payload map[string]any) er
 			}()
 		}
 
+	case "main.createcustompack":
+		name, _ := payload["name"].(string)
+		mcVersion, _ := payload["mcVersion"].(string)
+		loader, _ := payload["loader"].(string)
+		type packItem struct {
+			projectId   string
+			contentKind string
+		}
+		var stagedItems []packItem
+		if rawItems, ok := payload["items"].([]any); ok {
+			for _, raw := range rawItems {
+				if m, ok := raw.(map[string]any); ok {
+					pid := strings.TrimSpace(fmt.Sprint(m["projectId"]))
+					kind := strings.TrimSpace(fmt.Sprint(m["contentKind"]))
+					if kind == "" || kind == "<nil>" {
+						kind = "mod"
+					}
+					if pid != "" && pid != "<nil>" {
+						stagedItems = append(stagedItems, packItem{projectId: pid, contentKind: kind})
+					}
+				}
+			}
+		} else if rawIds, ok := payload["modIds"].([]any); ok {
+			for _, item := range rawIds {
+				if s := strings.TrimSpace(fmt.Sprint(item)); s != "" {
+					stagedItems = append(stagedItems, packItem{projectId: s, contentKind: "mod"})
+				}
+			}
+		}
+		go func() {
+			mcDir := platform.GetMinecraftDir()
+			info, modsDir, err := createCustomModpack(mcDir, name, mcVersion, loader)
+			if err != nil {
+				b.state.SetStatus("Ошибка создания сборки: "+err.Error(), "", 0, false)
+				b.EmitSnapshot()
+				return
+			}
+			b.state.SetSelectedVersion(info.Key)
+			b.state.SetSection("none")
+			b.refreshVersionCatalog()
+			if len(stagedItems) > 0 {
+				b.state.SetBusy(true)
+				b.state.SetStatus("Сборка «"+info.PackName+"»", "Проверка зависимостей...", 5, true)
+				b.EmitSnapshot()
+
+				var modOnlyIds []string
+				var nonModItems []packItem
+				for _, it := range stagedItems {
+					if it.contentKind == "mod" {
+						modOnlyIds = append(modOnlyIds, it.projectId)
+					} else {
+						nonModItems = append(nonModItems, it)
+					}
+				}
+
+				var downloadQueue []packItem
+				seenMod := make(map[string]bool)
+				if len(modOnlyIds) > 0 {
+					report := b.modsClient.ResolveDependenciesAndCheck(modOnlyIds, mcVersion, loader)
+					ids := report.ResolvedOrder
+					if len(ids) == 0 {
+						ids = modOnlyIds
+					}
+					for _, id := range ids {
+						if id != "" && !seenMod[id] {
+							seenMod[id] = true
+							downloadQueue = append(downloadQueue, packItem{projectId: id, contentKind: "mod"})
+						}
+					}
+				}
+				downloadQueue = append(downloadQueue, nonModItems...)
+
+				failed := 0
+				for i, it := range downloadQueue {
+					pct := float64(i+1) * 100.0 / float64(len(downloadQueue))
+					b.state.SetStatus("Сборка «"+info.PackName+"»", fmt.Sprintf("Загрузка %d/%d...", i+1, len(downloadQueue)), pct, false)
+					b.EmitSnapshot()
+					targetLoader := loader
+					if it.contentKind != "mod" {
+						targetLoader = ""
+					}
+					rv, err := b.modsClient.GetProjectBestVersionFull(it.projectId, mcVersion, targetLoader)
+					if err != nil || rv == nil || rv.DownloadURL == "" || rv.FileName == "" {
+						failed++
+						continue
+					}
+					destDir := activeContentDir(mcDir, info.Key, it.contentKind)
+					if destDir == "" {
+						destDir = modsDir
+					}
+					if err := b.downloadFileToDir(rv.DownloadURL, rv.FileName, destDir); err != nil {
+						failed++
+					}
+				}
+				b.state.SetBusy(false)
+				if failed > 0 {
+					b.state.SetStatus(fmt.Sprintf("Сборка «%s» создана (не удалось скачать: %d)", info.PackName, failed), "", 0, false)
+				} else {
+					b.state.SetStatus("Сборка «"+info.PackName+"» готова", "", 0, false)
+				}
+			} else {
+				b.state.SetStatus("Сборка «"+info.PackName+"» готова", "", 0, false)
+			}
+			b.EmitSnapshot()
+		}()
+
+	case "packbuilder.check":
+		mcVersion, _ := payload["mcVersion"].(string)
+		loader, _ := payload["loader"].(string)
+		var modIds []string
+		if rawIds, ok := payload["modIds"].([]any); ok {
+			for _, item := range rawIds {
+				if s := strings.TrimSpace(fmt.Sprint(item)); s != "" {
+					modIds = append(modIds, s)
+				}
+			}
+		}
+		go func() {
+			report := b.modsClient.ResolveDependenciesAndCheck(modIds, mcVersion, loader)
+			if b.ctx != nil {
+				wailsRuntime.EventsEmit(b.ctx, "vesper:packbuilder_check", report)
+			}
+		}()
+
+	case "packbuilder.search":
+		query, _ := payload["query"].(string)
+		mcVersion, _ := payload["mcVersion"].(string)
+		loader, _ := payload["loader"].(string)
+		category, _ := payload["category"].(string)
+		if strings.TrimSpace(category) == "" {
+			category = "Моды"
+		}
+		offset := 0
+		if rawOff, ok := payload["offset"].(float64); ok && rawOff > 0 {
+			offset = int(rawOff)
+		}
+		const pageSize = 50
+		go func() {
+			verKey := resolveLoaderVersionID(mcVersion, loader)
+			if category != "Моды" {
+				verKey = mcVersion
+			}
+			items, totalHits, err := b.modsClient.SearchPage(query, category, verKey, "", pageSize, offset)
+			if err != nil {
+				items = nil
+			}
+			hasMore := len(items) == pageSize && (totalHits == 0 || offset+len(items) < totalHits)
+			if b.ctx != nil {
+				wailsRuntime.EventsEmit(b.ctx, "vesper:packbuilder_results", map[string]any{
+					"mcVersion": mcVersion,
+					"loader":    loader,
+					"query":     query,
+					"offset":    offset,
+					"totalHits": totalHits,
+					"hasMore":   hasMore,
+					"items":     items,
+				})
+			}
+		}()
+
+	case "main.togglemodfile":
+		if fileName, ok := payload["fileName"].(string); ok && fileName != "" {
+			clean := filepath.Base(fileName)
+			kind, _ := payload["kind"].(string)
+			targetDir := activeContentDir(platform.GetMinecraftDir(), b.state.SelectedVersion, kind)
+			src := filepath.Join(targetDir, clean)
+			lower := strings.ToLower(clean)
+			var dst string
+			if strings.HasSuffix(lower, ".disabled") {
+				dst = filepath.Join(targetDir, strings.TrimSuffix(clean, ".disabled"))
+			} else if strings.HasSuffix(lower, ".jar") || strings.HasSuffix(lower, ".zip") {
+				dst = filepath.Join(targetDir, clean+".disabled")
+			} else if info, err := os.Stat(src); err == nil && info.IsDir() {
+				dst = filepath.Join(targetDir, clean+".disabled")
+			}
+			if dst != "" {
+				_ = os.Rename(src, dst)
+				b.EmitSnapshot()
+			}
+		}
+
+	case "main.deletemodfile":
+		if fileName, ok := payload["fileName"].(string); ok && fileName != "" {
+			clean := filepath.Base(fileName)
+			if clean != "" && clean != "." {
+				kind, _ := payload["kind"].(string)
+				targetDir := activeContentDir(platform.GetMinecraftDir(), b.state.SelectedVersion, kind)
+				_ = os.RemoveAll(filepath.Join(targetDir, clean))
+				b.EmitSnapshot()
+			}
+		}
+
 	case "main.openprofilefolder":
 		mcDir := platform.GetMinecraftDir()
-		openFolderInExplorer(mcDir)
+		if inst := resolveCustomInstanceDir(mcDir, b.state.SelectedVersion); inst != "" {
+			_ = os.MkdirAll(inst, 0755)
+			openFolderInExplorer(inst)
+		} else {
+			openFolderInExplorer(mcDir)
+		}
 
 	case "shell.openexternalurl":
 		if u, ok := payload["url"].(string); ok && u != "" {
@@ -974,11 +1501,19 @@ func (b *BridgeService) HandleCommand(command string, payload map[string]any) er
 				err := b.downloadModFile(urlStr, filename, contentKind)
 				if err != nil {
 					b.state.StatusText = fmt.Sprintf("Ошибка скачивания %s: %v", filename, err)
+					b.reportTelemetry("mods.download", "error", "Скачивание версии дополнения "+filename, err.Error(), "", map[string]string{
+						"projectId": projectId,
+						"filename":  filename,
+						"kind":      contentKind,
+					})
 				} else {
 					if projectId != "" {
 						b.state.SetProjectInstalled(projectId, filename)
 					}
 					b.state.StatusText = fmt.Sprintf("%s успешно скачан", filename)
+					if isModpackContentKind(contentKind) {
+						b.refreshVersionCatalog()
+					}
 				}
 				b.EmitSnapshot()
 			}()
@@ -995,6 +1530,9 @@ func (b *BridgeService) HandleCommand(command string, payload map[string]any) er
 					b.deleteModFile(pid, installedFile)
 					b.state.RemoveProjectInstalled(pid)
 					b.state.StatusText = fmt.Sprintf("%s удалён", pid)
+					if strings.HasSuffix(strings.ToLower(installedFile), ".mrpack") || strings.HasSuffix(strings.ToLower(installedFile), ".zip") {
+						b.refreshVersionCatalog()
+					}
 					b.EmitSnapshot()
 					return
 				}
@@ -1037,21 +1575,36 @@ func (b *BridgeService) HandleCommand(command string, payload map[string]any) er
 						}
 					}
 				} else {
-					fName, fUrl, err := b.modsClient.GetProjectBestVersion(pid, b.state.SelectedVersion, "")
-					if err == nil && fUrl != "" {
-						fileName = fName
-						fileUrl = fUrl
-					}
 					for _, it := range b.state.ModItems {
 						if it.ProjectId == pid {
 							contentKind = it.ContentKind
 							break
 						}
 					}
+					if contentKind == "" {
+						contentKind = b.state.SelectedCategory
+					}
+					launchVer := resolveLaunchVersionID(platform.GetMinecraftDir(), b.state.SelectedVersion)
+					rawLoader := ""
+					lowerKind := strings.ToLower(strings.TrimSpace(contentKind))
+					if lowerKind == "resourcepack" || lowerKind == "resourcepacks" || lowerKind == "ресурспаки" ||
+						lowerKind == "shader" || lowerKind == "shaders" || lowerKind == "шейдеры" ||
+						isModpackContentKind(contentKind) {
+						rawLoader = "vanilla"
+					}
+					fName, fUrl, err := b.modsClient.GetProjectBestVersion(pid, launchVer, rawLoader)
+					if err == nil && fUrl != "" {
+						fileName = fName
+						fileUrl = fUrl
+					}
 				}
 
 				if fileUrl == "" || fileName == "" {
 					b.state.StatusText = fmt.Sprintf("Не удалось найти файл для установки %s", pid)
+					b.reportTelemetry("mods.resolve", "warn", "Поиск файла для "+pid, b.state.StatusText, "", map[string]string{
+						"projectId": pid,
+						"version":   b.state.SelectedVersion,
+					})
 					b.EmitSnapshot()
 					return
 				}
@@ -1063,13 +1616,32 @@ func (b *BridgeService) HandleCommand(command string, payload map[string]any) er
 					b.state.StatusText = fmt.Sprintf("Ошибка скачивания: %v", err)
 				} else {
 					b.state.SetProjectInstalled(pid, fileName)
-					b.state.StatusText = fmt.Sprintf("%s успешно установлен", fileName)
+					if !strings.HasPrefix(pid, "cf-") && !isModpackContentKind(contentKind) &&
+						!strings.EqualFold(contentKind, "resourcepack") && !strings.EqualFold(contentKind, "resourcepacks") &&
+						!strings.EqualFold(contentKind, "shader") && !strings.EqualFold(contentKind, "shaders") {
+						launchVer := resolveLaunchVersionID(platform.GetMinecraftDir(), b.state.SelectedVersion)
+						mcVer, ldr := mods.CleanGameVersionAndLoader(launchVer)
+						rep := b.modsClient.ResolveDependenciesAndCheck([]string{pid}, mcVer, ldr)
+						for _, dep := range rep.RequiredDeps {
+							if drv, derr := b.modsClient.GetProjectBestVersionFull(dep.ProjectID, mcVer, ldr); derr == nil && drv != nil {
+								_ = b.downloadModFile(drv.DownloadURL, drv.FileName, contentKind)
+							}
+						}
+					}
+					b.state.StatusText = fmt.Sprintf("%s успешно скачан", fileName)
+					if isModpackContentKind(contentKind) {
+						b.refreshVersionCatalog()
+					}
 				}
 				b.EmitSnapshot()
 			}()
 		}
 
-	case "mods.togglefavorite", "mods.setselectedprojects", "client.uiready":
+	case "mods.togglefavorite", "mods.setselectedprojects":
+		b.EmitSnapshot()
+
+	case "client.uiready":
+		b.NotifySplashReady()
 		b.EmitSnapshot()
 
 	case "updates.check":
@@ -1117,8 +1689,9 @@ func (b *BridgeService) HandleCommand(command string, payload map[string]any) er
 				cur.ProgressPercent = 100
 				cur.IsAvailable = false
 				b.state.SetUpdates(cur)
-				b.state.SetStatus("Обновление установлено! Перезапустите лаунчер.", "", 0, false)
+				b.state.SetStatus("Обновление установлено! Перезапуск...", "", 0, false)
 				b.EmitSnapshot()
+				b.restartUpdatedExecutable()
 				return
 			}
 
@@ -1165,6 +1738,56 @@ func (b *BridgeService) HandleCommand(command string, payload map[string]any) er
 			b.searchMods(b.state.SearchQuery, b.state.SelectedCategory, prov)
 		}
 
+	case "mods.loadmore":
+		if !strings.EqualFold(b.state.ModProvider, "curseforge") {
+			offset := len(b.state.ModItems)
+			query := b.state.SearchQuery
+			category := b.state.SelectedCategory
+			selectedVer := resolveLaunchVersionID(platform.GetMinecraftDir(), b.state.SelectedVersion)
+			seq := b.searchSeq.Load()
+			go func() {
+				items, totalHits, err := b.modsClient.SearchPage(query, category, selectedVer, "", 40, offset)
+				if b.searchSeq.Load() != seq {
+					return
+				}
+				if err == nil && len(items) > 0 {
+					b.state.AppendMods(items)
+					b.EmitSnapshot()
+				}
+				if b.ctx != nil {
+					wailsRuntime.EventsEmit(b.ctx, "vesper:mods_more_done", map[string]any{
+						"added":     len(items),
+						"totalHits": totalHits,
+					})
+				}
+			}()
+		}
+
+	case "mods.translatedetail":
+		projectId, _ := payload["projectId"].(string)
+		description, _ := payload["description"].(string)
+		body, _ := payload["body"].(string)
+		targetLang := "ru"
+		langCode := strings.ToLower(strings.TrimSpace(b.state.LanguageCode))
+		if strings.HasPrefix(langCode, "uk") {
+			targetLang = "uk"
+		} else if strings.HasPrefix(langCode, "en") {
+			targetLang = "en"
+		}
+		if targetLang != "en" && projectId != "" {
+			go func() {
+				trDesc := translatePlainOrMarkdown(description, targetLang)
+				trBody := translatePlainOrMarkdown(body, targetLang)
+				if b.ctx != nil {
+					wailsRuntime.EventsEmit(b.ctx, "vesper:mod_translated", map[string]any{
+						"projectId":   projectId,
+						"description": trDesc,
+						"body":        trBody,
+					})
+				}
+			}()
+		}
+
 	case "main.launch":
 		b.handleLaunch()
 
@@ -1175,8 +1798,24 @@ func (b *BridgeService) HandleCommand(command string, payload map[string]any) er
 
 	case "host.minimize":
 		if b.ctx != nil {
-			wailsRuntime.WindowMinimise(b.ctx)
+			if runtime.GOOS != "linux" || os.Getenv("WAYLAND_DISPLAY") == "" {
+				wailsRuntime.WindowMinimise(b.ctx)
+			}
 		}
+
+	case "telemetry.reporterror":
+		source, _ := payload["source"].(string)
+		severity, _ := payload["severity"].(string)
+		actionHint, _ := payload["action"].(string)
+		message, _ := payload["message"].(string)
+		stack, _ := payload["stack"].(string)
+		extra := map[string]string{}
+		if rawCtx, ok := payload["context"].(map[string]any); ok {
+			for k, v := range rawCtx {
+				extra[k] = fmt.Sprint(v)
+			}
+		}
+		b.reportTelemetry(source, severity, actionHint, message, stack, extra)
 
 	default:
 		// Unknown or benign command
@@ -1277,8 +1916,12 @@ func (b *BridgeService) handleLaunch() {
 			skinPNG, _ = skins.LoadActiveSkinBytes()
 		}
 
+		mcDir := platform.GetMinecraftDir()
+		launchVersionID := resolveLaunchVersionID(mcDir, b.state.SelectedVersion)
+		gameDir := resolveCustomInstanceDir(mcDir, b.state.SelectedVersion)
 		opts := minecraft.LaunchOptions{
-			VersionID:        b.state.SelectedVersion,
+			VersionID:        launchVersionID,
+			GameDir:          gameDir,
 			Nickname:         nick,
 			AccountType:      accType,
 			MicrosoftSession: msaSess,
@@ -1309,7 +1952,15 @@ func (b *BridgeService) handleLaunch() {
 					if b.state.AutoClose {
 						wailsRuntime.Quit(b.ctx)
 					} else if b.state.AutoMinimizeOnLaunch {
-						wailsRuntime.WindowMinimise(b.ctx)
+						if runtime.GOOS == "linux" {
+							// Wayland/Hyprland does not support gtk_window_iconify cleanly;
+							// hide only when RestoreAfterGameExit will bring it back.
+							if b.state.RestoreAfterGameExit {
+								wailsRuntime.WindowHide(b.ctx)
+							}
+						} else {
+							wailsRuntime.WindowMinimise(b.ctx)
+						}
 					}
 				}
 			},
@@ -1318,6 +1969,11 @@ func (b *BridgeService) handleLaunch() {
 				b.state.SetBusy(false)
 				if exitCode != 0 {
 					b.state.SetStatus(fmt.Sprintf("Игра завершилась с ошибкой (код %d)", exitCode), "", 0, false)
+					b.reportTelemetry("minecraft.exit", "error", "Игра завершилась после запуска "+b.state.SelectedVersion, fmt.Sprintf("Minecraft exit code %d", exitCode), "", map[string]string{
+						"version":  b.state.SelectedVersion,
+						"memoryMb": fmt.Sprintf("%d", b.state.EffectiveMemoryMb()),
+						"javaMode": b.state.JavaRuntimeMode,
+					})
 				} else {
 					b.state.SetStatus("Готов к запуску", "", 0, false)
 				}
@@ -1325,8 +1981,12 @@ func (b *BridgeService) handleLaunch() {
 				b.EmitSnapshot()
 				go b.account.PingPresence(context.Background(), "launcher", "", "")
 				if b.ctx != nil && b.state.RestoreAfterGameExit && !b.state.AutoClose {
-					wailsRuntime.WindowUnminimise(b.ctx)
-					wailsRuntime.Show(b.ctx)
+					if runtime.GOOS == "linux" {
+						wailsRuntime.Show(b.ctx)
+					} else {
+						wailsRuntime.WindowUnminimise(b.ctx)
+						wailsRuntime.Show(b.ctx)
+					}
 				}
 			},
 		}
@@ -1335,6 +1995,11 @@ func (b *BridgeService) handleLaunch() {
 		if err != nil {
 			b.state.SetBusy(false)
 			b.state.SetStatus("Ошибка запуска: "+err.Error(), "", 0, false)
+			b.reportTelemetry("minecraft.launch", "error", "Запуск версии "+b.state.SelectedVersion, err.Error(), "", map[string]string{
+				"version":  b.state.SelectedVersion,
+				"memoryMb": fmt.Sprintf("%d", b.state.EffectiveMemoryMb()),
+				"javaMode": b.state.JavaRuntimeMode,
+			})
 			b.EmitSnapshot()
 		}
 	}()
@@ -1364,22 +2029,99 @@ func (b *BridgeService) ExecuteRawCommand(messageJson string) {
 	}
 }
 
-func (b *BridgeService) getTargetDirectoryForContent(contentKind string) string {
-	mcDir := platform.GetMinecraftDir()
-	switch strings.ToLower(contentKind) {
-	case "shader", "shaders", "шейдеры":
-		return filepath.Join(mcDir, "shaderpacks")
-	case "resourcepack", "resourcepacks", "ресурспаки", "ресурс паки":
-		return filepath.Join(mcDir, "resourcepacks")
-	case "modpack", "modpacks", "сборки":
-		return filepath.Join(mcDir, "modpacks")
-	default:
-		return filepath.Join(mcDir, "mods")
+func translatePlainOrMarkdown(input, targetLang string) string {
+	trimmed := strings.TrimSpace(input)
+	if trimmed == "" {
+		return input
 	}
+	const maxChunk = 1800
+	var out strings.Builder
+	lines := strings.Split(trimmed, "\n")
+	var chunk strings.Builder
+	flush := func() {
+		if chunk.Len() == 0 {
+			return
+		}
+		if translated := callGoogleTranslate(chunk.String(), targetLang); translated != "" {
+			out.WriteString(translated)
+		} else {
+			out.WriteString(chunk.String())
+		}
+		out.WriteByte('\n')
+		chunk.Reset()
+	}
+	for _, line := range lines {
+		t := strings.TrimSpace(line)
+		// Keep raw image/HTML-only lines untouched so URLs and attributes are never mangled.
+		if strings.HasPrefix(t, "<img") || strings.HasPrefix(t, "![") || strings.HasPrefix(t, "[![") || strings.HasPrefix(t, "<!--") {
+			flush()
+			out.WriteString(line)
+			out.WriteByte('\n')
+			continue
+		}
+		if chunk.Len()+len(line)+1 > maxChunk {
+			flush()
+		}
+		chunk.WriteString(line)
+		chunk.WriteByte('\n')
+	}
+	flush()
+	return strings.TrimRight(out.String(), "\n")
+}
+
+func callGoogleTranslate(text, targetLang string) string {
+	if strings.TrimSpace(text) == "" {
+		return text
+	}
+	endpoint := fmt.Sprintf(
+		"https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=%s&dt=t&q=%s",
+		url.QueryEscape(targetLang),
+		url.QueryEscape(text),
+	)
+	client := &http.Client{Timeout: 6 * time.Second}
+	req, err := http.NewRequest("GET", endpoint, nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("User-Agent", "VesperLauncher/1.0")
+	resp, err := client.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	var parsed []any
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil || len(parsed) == 0 {
+		return ""
+	}
+	segments, ok := parsed[0].([]any)
+	if !ok {
+		return ""
+	}
+	var sb strings.Builder
+	for _, seg := range segments {
+		arr, ok := seg.([]any)
+		if ok && len(arr) > 0 {
+			if s, ok := arr[0].(string); ok {
+				sb.WriteString(s)
+			}
+		}
+	}
+	return sb.String()
+}
+
+func (b *BridgeService) getTargetDirectoryForContent(contentKind string) string {
+	return activeContentDir(platform.GetMinecraftDir(), b.state.SelectedVersion, contentKind)
 }
 
 func (b *BridgeService) downloadModFile(fileUrl, fileName, contentKind string) error {
 	destDir := b.getTargetDirectoryForContent(contentKind)
+	return b.downloadFileToDir(fileUrl, fileName, destDir)
+}
+
+func (b *BridgeService) downloadFileToDir(fileUrl, fileName, destDir string) error {
 	if err := os.MkdirAll(destDir, 0755); err != nil {
 		return err
 	}
@@ -1449,6 +2191,18 @@ func (b *BridgeService) deleteModFile(projectId, fileName string) {
 
 func (b *BridgeService) deleteMinecraftVersion(key string) {
 	mcDir := platform.GetMinecraftDir()
+	if strings.HasPrefix(key, "modpack:") || strings.HasPrefix(key, "custom:") {
+		if inst := resolveCustomInstanceDir(mcDir, key); inst != "" {
+			_ = os.RemoveAll(inst)
+		}
+		fileName := strings.TrimPrefix(key, "modpack:")
+		fileName = strings.TrimPrefix(fileName, "custom:")
+		fileName = filepath.Base(fileName)
+		if fileName != "" && fileName != "." {
+			_ = os.Remove(filepath.Join(mcDir, "modpacks", fileName))
+		}
+		return
+	}
 	versionsDir := filepath.Join(mcDir, "versions")
 
 	lowerKey := strings.ToLower(strings.TrimSpace(key))

@@ -1301,7 +1301,7 @@ func Test67_NoUnwantedCustomFontInjection(t *testing.T) {
 	t.Logf("✓ Check 67 PASSED (100%%): No unauthorized font overrides found in HTML/CSS")
 }
 
-// Check 68: Frameless window chrome configuration
+// Check 68: Frameless window chrome configuration (frameless on Windows/macOS, native OS window on Linux)
 func Test68_FramelessWindowConfiguration(t *testing.T) {
 	mainPath := filepath.Join("..", "..", "main.go")
 	data, err := os.ReadFile(mainPath)
@@ -1309,7 +1309,7 @@ func Test68_FramelessWindowConfiguration(t *testing.T) {
 		t.Fatalf("Check 68 Failed: Cannot read main.go: %v", err)
 	}
 	code := string(data)
-	if !strings.Contains(code, "Frameless:         isFrameless") || !strings.Contains(code, "isFrameless := true") {
+	if !strings.Contains(code, "Frameless:         isFrameless") || !strings.Contains(code, `isFrameless := runtime.GOOS != "linux"`) {
 		t.Fatalf("Check 68 Failed: Frameless window option not configured in main.go")
 	}
 	t.Logf("✓ Check 68 PASSED (100%%): Frameless window chrome configuration verified")

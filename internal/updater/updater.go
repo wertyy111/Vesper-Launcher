@@ -20,6 +20,9 @@ import (
 
 const DefaultRepoURL = "https://github.com/wertyy111/Vesper-Launcher"
 
+// AppVersion is the current launcher version (overridden at build time via -ldflags).
+var AppVersion = "1.0.68"
+
 type UpdateConfig struct {
 	Enabled           bool   `json:"Enabled"`
 	CheckOnStartup    bool   `json:"CheckOnStartup"`
@@ -33,15 +36,29 @@ type UpdateService struct {
 	currentVersion string
 	config         UpdateConfig
 	cachedNews     []models.NewsItem
+	githubWebBase  string
+	rawGitHubBase  string
+	githubAPIBase  string
 }
 
 func NewUpdateService(currentVer string) *UpdateService {
 	s := &UpdateService{
 		client:         netutil.NewResilientHTTPClient(10 * time.Second),
 		currentVersion: currentVer,
+		githubWebBase:  "https://github.com",
+		rawGitHubBase:  "https://raw.githubusercontent.com",
+		githubAPIBase:  "https://api.github.com",
 	}
 	s.loadConfig()
 	return s
+}
+
+func resolveBaseURL(configured, fallback string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(configured), "/")
+	if trimmed == "" {
+		return fallback
+	}
+	return trimmed
 }
 
 func (s *UpdateService) loadConfig() {
@@ -65,7 +82,7 @@ func (s *UpdateService) RepoPart() string {
 }
 
 func (s *UpdateService) ReleasesPageURL() string {
-	return "https://github.com/" + s.RepoPart() + "/releases/latest"
+	return resolveBaseURL(s.githubWebBase, "https://github.com") + "/" + s.RepoPart() + "/releases/latest"
 }
 
 type githubRelease struct {
@@ -88,6 +105,13 @@ func (s *UpdateService) CachedNews() []models.NewsItem {
 
 // CheckUpdate checks manifest.json and GitHub Releases for updates and news.
 func (s *UpdateService) CheckUpdate() (*models.UpdatesSnapshot, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return s.CheckUpdateContext(ctx)
+}
+
+// CheckUpdateContext checks manifest.json and GitHub Releases within the supplied context budget.
+func (s *UpdateService) CheckUpdateContext(ctx context.Context) (*models.UpdatesSnapshot, error) {
 	if !s.config.Enabled {
 		return &models.UpdatesSnapshot{
 			IsAvailable:    false,
@@ -97,13 +121,12 @@ func (s *UpdateService) CheckUpdate() (*models.UpdatesSnapshot, error) {
 	}
 
 	repoPart := s.RepoPart()
+	webBase := resolveBaseURL(s.githubWebBase, "https://github.com")
+	rawBase := resolveBaseURL(s.rawGitHubBase, "https://raw.githubusercontent.com")
 	manifestURLs := []string{
-		fmt.Sprintf("https://github.com/%s/releases/latest/download/manifest.json", repoPart),
-		fmt.Sprintf("https://raw.githubusercontent.com/%s/main/manifest.json", repoPart),
+		fmt.Sprintf("%s/%s/releases/latest/download/manifest.json", webBase, repoPart),
+		fmt.Sprintf("%s/%s/main/manifest.json", rawBase, repoPart),
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 
 	var manifestSnap *models.UpdatesSnapshot
 	for _, mURL := range manifestURLs {
@@ -156,7 +179,8 @@ func (s *UpdateService) CheckUpdate() (*models.UpdatesSnapshot, error) {
 	}
 
 	// Also check GitHub Releases API to match published assets (especially if manifest has placeholder or older version)
-	apiUrl := fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", repoPart)
+	apiBase := resolveBaseURL(s.githubAPIBase, "https://api.github.com")
+	apiUrl := fmt.Sprintf("%s/repos/%s/releases/latest", apiBase, repoPart)
 	if req, err := http.NewRequestWithContext(ctx, "GET", apiUrl, nil); err == nil {
 		req.Header.Set("User-Agent", "VesperLauncher/1.0")
 		if resp, err := s.client.Do(req); err == nil {
@@ -173,7 +197,16 @@ func (s *UpdateService) CheckUpdate() (*models.UpdatesSnapshot, error) {
 							pageURL = s.ReleasesPageURL()
 						}
 						// Prefer GitHub Release if its version is >= manifest version and has a real release asset
-						if manifestSnap == nil || isVersionNewer(latestVer, manifestSnap.Version) || (latestVer == manifestSnap.Version && assetURL != "") {
+						if manifestSnap == nil || isVersionNewer(latestVer, manifestSnap.Version) || (latestVer == manifestSnap.Version && (assetURL != "" || manifestSnap.DownloadUrl != "")) {
+							sha256Hash := ""
+							if manifestSnap != nil && latestVer == manifestSnap.Version {
+								sha256Hash = manifestSnap.Sha256
+								if assetURL == "" {
+									assetURL = manifestSnap.DownloadUrl
+									assetName = manifestSnap.AssetName
+									assetSize = manifestSnap.DownloadBytes
+								}
+							}
 							snap := &models.UpdatesSnapshot{
 								IsAvailable:      isNewer,
 								Version:          latestVer,
@@ -182,6 +215,7 @@ func (s *UpdateService) CheckUpdate() (*models.UpdatesSnapshot, error) {
 								DownloadUrl:      assetURL,
 								ReleasePageUrl:   pageURL,
 								AssetName:        assetName,
+								Sha256:           sha256Hash,
 								DownloadBytes:    assetSize,
 								FullPackageBytes: assetSize,
 							}
@@ -204,7 +238,33 @@ func (s *UpdateService) CheckUpdate() (*models.UpdatesSnapshot, error) {
 	}, nil
 }
 
-// DownloadAndApplyUpdate downloads a direct platform update binary if available and swaps it atomically.
+// IsDirectBinaryAsset reports whether the snapshot asset can be swapped in-place directly.
+func (s *UpdateService) IsDirectBinaryAsset(snap models.UpdatesSnapshot) bool {
+	if snap.DownloadUrl == "" {
+		return false
+	}
+	lowerName := strings.ToLower(snap.AssetName)
+	return !strings.HasSuffix(lowerName, ".zip") &&
+		!strings.HasSuffix(lowerName, ".tar.gz") &&
+		!strings.HasSuffix(lowerName, ".tgz") &&
+		!strings.HasSuffix(lowerName, ".dmg") &&
+		!strings.HasSuffix(lowerName, ".pkg") &&
+		!strings.HasSuffix(lowerName, ".msi")
+}
+
+// IsAutoUpdatableAsset reports whether the snapshot asset can be downloaded and applied automatically
+// (either as a direct binary or as a .zip / .tar.gz / .tgz archive).
+func (s *UpdateService) IsAutoUpdatableAsset(snap models.UpdatesSnapshot) bool {
+	if snap.DownloadUrl == "" {
+		return false
+	}
+	lowerName := strings.ToLower(snap.AssetName)
+	return !strings.HasSuffix(lowerName, ".dmg") &&
+		!strings.HasSuffix(lowerName, ".pkg") &&
+		!strings.HasSuffix(lowerName, ".msi")
+}
+
+// DownloadAndApplyUpdate downloads a direct binary or archive update if available and swaps it atomically.
 // Returns (appliedDirectBinary, fallbackOpenURL, error).
 func (s *UpdateService) DownloadAndApplyUpdate(snap models.UpdatesSnapshot, progressCb func(percent int)) (bool, string, error) {
 	if snap.DownloadUrl == "" {
@@ -215,14 +275,8 @@ func (s *UpdateService) DownloadAndApplyUpdate(snap models.UpdatesSnapshot, prog
 		return false, page, nil
 	}
 
-	lowerName := strings.ToLower(snap.AssetName)
-	isDirectExecutable := !strings.HasSuffix(lowerName, ".zip") &&
-		!strings.HasSuffix(lowerName, ".tar.gz") &&
-		!strings.HasSuffix(lowerName, ".dmg") &&
-		!strings.HasSuffix(lowerName, ".pkg")
-
-	if !isDirectExecutable {
-		// For archives/installers (.zip, .tar.gz, .dmg), download to Downloads or open release URL cleanly
+	if !s.IsAutoUpdatableAsset(snap) {
+		// For OS-specific installers (.dmg, .pkg, .msi), open release/download URL cleanly.
 		return false, snap.DownloadUrl, nil
 	}
 
@@ -258,8 +312,16 @@ func (s *UpdateService) DownloadAndApplyUpdate(snap models.UpdatesSnapshot, prog
 		return false, snap.ReleasePageUrl, err
 	}
 
-	if err := pkgUpdater.ApplyBinaryUpdate(targetFile, exePath); err != nil {
-		return false, targetFile, err
+	lowerName := strings.ToLower(snap.AssetName)
+	var applyErr error
+	if strings.HasSuffix(lowerName, ".zip") || strings.HasSuffix(lowerName, ".tar.gz") || strings.HasSuffix(lowerName, ".tgz") {
+		applyErr = pkgUpdater.ApplyArchiveUpdate(targetFile, exePath)
+		_ = os.Remove(targetFile)
+	} else {
+		applyErr = pkgUpdater.ApplyBinaryUpdate(targetFile, exePath)
+	}
+	if applyErr != nil {
+		return false, targetFile, applyErr
 	}
 	return true, "", nil
 }
@@ -269,29 +331,66 @@ func matchReleaseAsset(assets []struct {
 	BrowserDownloadURL string `json:"browser_download_url"`
 	Size               int64  `json:"size"`
 }) (name, dlURL string, size int64) {
+	return matchReleaseAssetForOS(runtime.GOOS, runtime.GOARCH, assets)
+}
+
+func matchReleaseAssetForOS(goos, goarch string, assets []struct {
+	Name               string `json:"name"`
+	BrowserDownloadURL string `json:"browser_download_url"`
+	Size               int64  `json:"size"`
+}) (name, dlURL string, size int64) {
+	isArchive := func(low string) bool {
+		return strings.HasSuffix(low, ".zip") || strings.HasSuffix(low, ".tar.gz") || strings.HasSuffix(low, ".tgz")
+	}
+	isUnsupportedInstaller := func(low string) bool {
+		return strings.HasSuffix(low, ".dmg") || strings.HasSuffix(low, ".pkg") || strings.HasSuffix(low, ".msi")
+	}
+	matchesPlatform := func(low string) bool {
+		switch strings.ToLower(strings.TrimSpace(goos)) {
+		case "windows":
+			return strings.Contains(low, "win") || strings.HasSuffix(low, ".exe")
+		case "darwin":
+			if strings.EqualFold(goarch, "arm64") {
+				if strings.Contains(low, "amd64") || strings.Contains(low, "x64") {
+					return false
+				}
+				return strings.Contains(low, "darwin-arm64") || strings.Contains(low, "arm64.dmg") || strings.Contains(low, "darwin") || strings.Contains(low, "macos")
+			}
+			if strings.Contains(low, "arm64") {
+				return false
+			}
+			return strings.Contains(low, "darwin-amd64") || strings.Contains(low, "x64.dmg") || strings.Contains(low, "darwin") || strings.Contains(low, "macos") || strings.HasSuffix(low, ".dmg")
+		default:
+			if strings.EqualFold(goarch, "arm64") {
+				if strings.Contains(low, "amd64") || strings.Contains(low, "x86_64") || strings.Contains(low, "x64") {
+					return false
+				}
+			} else if strings.Contains(low, "arm64") || strings.Contains(low, "aarch64") {
+				return false
+			}
+			return strings.Contains(low, "linux") && !strings.Contains(low, "appimagetool")
+		}
+	}
+
+	// Pass 1: prefer direct executable before compressed archives.
 	for _, a := range assets {
 		low := strings.ToLower(a.Name)
-		switch runtime.GOOS {
-		case "windows":
-			if strings.Contains(low, "win") || strings.HasSuffix(low, ".exe") || strings.HasSuffix(low, "windows-amd64.zip") {
-				return a.Name, a.BrowserDownloadURL, a.Size
-			}
-		case "darwin":
-			if runtime.GOARCH == "arm64" && (strings.Contains(low, "darwin-arm64") || strings.Contains(low, "arm64.dmg")) {
-				return a.Name, a.BrowserDownloadURL, a.Size
-			}
-			if runtime.GOARCH == "amd64" && (strings.Contains(low, "darwin-amd64") || strings.Contains(low, "x64.dmg")) {
-				return a.Name, a.BrowserDownloadURL, a.Size
-			}
-			if strings.Contains(low, "darwin") || strings.HasSuffix(low, ".dmg") {
-				return a.Name, a.BrowserDownloadURL, a.Size
-			}
-		default:
-			if strings.Contains(low, "linux") || strings.HasSuffix(low, ".appimage") {
-				if !strings.Contains(low, "appimagetool") {
-					return a.Name, a.BrowserDownloadURL, a.Size
-				}
-			}
+		if !isArchive(low) && !isUnsupportedInstaller(low) && matchesPlatform(low) {
+			return a.Name, a.BrowserDownloadURL, a.Size
+		}
+	}
+	// Pass 2: fallback to .zip / .tar.gz archive matching the target platform.
+	for _, a := range assets {
+		low := strings.ToLower(a.Name)
+		if isArchive(low) && matchesPlatform(low) {
+			return a.Name, a.BrowserDownloadURL, a.Size
+		}
+	}
+	// Pass 3: fallback to installer (.dmg / .pkg / .msi) matching the target platform.
+	for _, a := range assets {
+		low := strings.ToLower(a.Name)
+		if matchesPlatform(low) {
+			return a.Name, a.BrowserDownloadURL, a.Size
 		}
 	}
 	return "", "", 0

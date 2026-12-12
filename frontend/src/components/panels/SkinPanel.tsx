@@ -3,6 +3,7 @@ import { SkinViewer, WalkingAnimation } from 'skinview3d';
 import { photinoBridge } from '../../bridge';
 import type { PanelRenderProps } from '../../types';
 import { PanelHeader } from '../common/PanelHeader';
+import { StatusGlyph } from '../common/StatusGlyph';
 
 interface Skin3DPreviewProps {
   skinUrl: string;
@@ -55,19 +56,25 @@ export function SkinPanel({ launcher }: PanelRenderProps) {
     : '/assets/steve.png';
   const isSlim = !!skin.selectedSkinIsSlim;
   const modelPreferenceId = skin.modelPreferenceId ?? 'auto';
-  const subtitleParts = [skin.selectedSkinLabel || 'Стандартный Steve'];
-  if (skin.cloudSyncStatus) {
-    subtitleParts.push(String(skin.cloudSyncStatus));
-  }
+  const skinLabel = String(skin.selectedSkinLabel || 'Стандартный Steve');
+  const cloudSyncStatus = String(skin.cloudSyncStatus || '').trim();
+  const isCloudSyncError = /ошиб|не удалось|некоррект|превыш|пуст/i.test(cloudSyncStatus);
 
   return (
     <>
-      <PanelHeader title="Скин" subtitle={subtitleParts.join(' • ')} />
+      <PanelHeader title="Скин" subtitle={skinLabel} />
 
       <section className="skin-shell">
         <div className="skin-wpf-layout">
-          <div className="skin-wpf-preview">
+          <div className="skin-wpf-preview vesper-badge-anchor">
             <Skin3DPreview skinUrl={selectedSkinUrl} isSlim={isSlim} />
+            {cloudSyncStatus ? (
+              <StatusGlyph
+                kind={isCloudSyncError ? 'error' : 'cloud'}
+                tooltip={cloudSyncStatus}
+                role={isCloudSyncError ? 'alert' : 'status'}
+              />
+            ) : null}
           </div>
 
           <div className="skin-wpf-controls">

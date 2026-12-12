@@ -55,29 +55,36 @@ func newLocalAssetHandler() http.Handler {
 	})
 }
 
-func isTilingLinuxWM() bool {
-	if runtime.GOOS != "linux" {
-		return false
-	}
-	if os.Getenv("HYPRLAND_INSTANCE_SIGNATURE") != "" ||
-		os.Getenv("SWAYSOCK") != "" ||
-		os.Getenv("I3SOCK") != "" {
-		return true
-	}
-	desktop := strings.ToLower(os.Getenv("XDG_CURRENT_DESKTOP") + " " + os.Getenv("XDG_SESSION_DESKTOP"))
-	for _, wm := range []string{"hyprland", "sway", "i3", "bspwm", "river", "niri", "dwm", "awesome"} {
-		if strings.Contains(desktop, wm) {
-			return true
+const (
+	splashWindowWidth  = 440
+	splashWindowHeight = 240
+)
+
+func parseLaunchFlags(args []string) (splashMode, skipUpdateCheck bool, splashReadyURL string) {
+	launchMain := false
+	for _, arg := range args {
+		switch {
+		case arg == "--launch-main":
+			launchMain = true
+		case arg == "--skip-update-check":
+			skipUpdateCheck = true
+		case strings.HasPrefix(arg, "--splash-ready-url="):
+			splashReadyURL = strings.TrimPrefix(arg, "--splash-ready-url=")
 		}
 	}
-	return false
+	if os.Getenv("VESPER_SKIP_SPLASH") == "1" {
+		launchMain = true
+	}
+	return !launchMain, skipUpdateCheck, splashReadyURL
 }
 
 func main() {
-	app := NewApp()
+	splashMode, skipUpdateCheck, splashReadyURL := parseLaunchFlags(os.Args[1:])
+	app := NewAppWithOptions(splashMode, skipUpdateCheck, splashReadyURL)
 
-	// Frameless window across platforms to remove native window decoration notch ("челка") and match Windows
-	isFrameless := true
+	// Native window frame on Linux so tiling/floating WMs (Hyprland/KDE/GNOME) manage sizing normally;
+	// frameless custom frame on Windows and macOS.
+	isFrameless := runtime.GOOS != "linux"
 
 	width := app.state.WindowWidth
 	if width < state.MinWindowWidth || width > state.MaxWindowWidth {
@@ -88,29 +95,20 @@ func main() {
 		height = state.DefaultWindowHeight
 	}
 
-	disableResize := isTilingLinuxWM()
-	minW, minH := state.MinWindowWidth, state.MinWindowHeight
-	maxW, maxH := state.MaxWindowWidth, state.MaxWindowHeight
-	if disableResize {
-		// Fixed min/max bounds ensure tiling WMs (Hyprland/Sway/i3) float the launcher cleanly at its compact size.
-		minW, minH = width, height
-		maxW, maxH = width, height
-	}
-
-	err := wails.Run(&options.App{
+	appOpts := &options.App{
 		Title:             "Vesper Launcher",
 		Width:             width,
 		Height:            height,
-		MinWidth:          minW,
-		MinHeight:         minH,
-		MaxWidth:          maxW,
-		MaxHeight:         maxH,
+		MinWidth:          state.MinWindowWidth,
+		MinHeight:         state.MinWindowHeight,
+		MaxWidth:          state.MaxWindowWidth,
+		MaxHeight:         state.MaxWindowHeight,
 		WindowStartState:  options.Normal,
-		DisableResize:     disableResize,
+		DisableResize:     false,
 		Frameless:         isFrameless,
 		StartHidden:       false,
 		HideWindowOnClose: false,
-		BackgroundColour:  &options.RGBA{R: 10, G: 17, B: 24, A: 255},
+		BackgroundColour:  &options.RGBA{R: 0, G: 0, B: 0, A: 0},
 		LogLevel:          logger.ERROR,
 		AssetServer: &assetserver.Options{
 			Assets:  assets,
@@ -122,8 +120,8 @@ func main() {
 			app,
 		},
 		Windows: &windows.Options{
-			WebviewIsTransparent: false,
-			WindowIsTranslucent:  false,
+			WebviewIsTransparent: true,
+			WindowIsTranslucent:  true,
 			BackdropType:         windows.None,
 		},
 		Mac: &mac.Options{
@@ -136,7 +134,34 @@ func main() {
 			Icon:                nil,
 			WindowIsTranslucent: true,
 		},
-	})
+	}
+
+	if splashMode {
+		// Compact floating splash popup matching C# StartupUpdateWindow before main window opens.
+		appOpts.Width = splashWindowWidth
+		appOpts.Height = splashWindowHeight
+		appOpts.MinWidth = splashWindowWidth
+		appOpts.MinHeight = splashWindowHeight
+		appOpts.MaxWidth = splashWindowWidth
+		appOpts.MaxHeight = splashWindowHeight
+		appOpts.DisableResize = true
+		appOpts.Frameless = true
+		appOpts.AlwaysOnTop = true
+		appOpts.BackgroundColour = &options.RGBA{R: 0, G: 0, B: 0, A: 0}
+		appOpts.Windows = &windows.Options{
+			WebviewIsTransparent: true,
+			WindowIsTranslucent:  true,
+			BackdropType:         windows.Acrylic,
+		}
+		appOpts.Mac = &mac.Options{
+			TitleBar:             mac.TitleBarHidden(),
+			WebviewIsTransparent: true,
+			WindowIsTranslucent:  true,
+			DisableZoom:          true,
+		}
+	}
+
+	err := wails.Run(appOpts)
 
 	if err != nil {
 		println("Error:", err.Error())

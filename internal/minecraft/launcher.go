@@ -1,9 +1,11 @@
 package minecraft
 
 import (
+	"archive/zip"
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +20,7 @@ import (
 
 type LaunchOptions struct {
 	VersionID        string
+	GameDir          string
 	Nickname         string
 	AccountType      string
 	MicrosoftSession *auth.MicrosoftSession
@@ -137,6 +140,11 @@ func LaunchGame(opts LaunchOptions) (*exec.Cmd, error) {
 		}
 	}
 
+	// 4.5 Ensure any OptiFine diff/installer library on classpath is patched against clientJar.
+	if err := ensurePatchedOptiFineLibraries(libPaths, clientJar, javaPath, opts.OnProgress); err != nil {
+		return nil, fmt.Errorf("failed to prepare OptiFine library: %w", err)
+	}
+
 	// 5. Classpath
 	classpath := BuildClasspath(libPaths, clientJar)
 
@@ -248,8 +256,15 @@ func LaunchGame(opts LaunchOptions) (*exec.Cmd, error) {
 		parentID = parentPkg.ID
 	}
 
+	gameDir := strings.TrimSpace(opts.GameDir)
+	if gameDir == "" {
+		gameDir = mcDir
+	} else {
+		_ = os.MkdirAll(gameDir, 0755)
+	}
+
 	ctx := LaunchContext{
-		MinecraftDir:        mcDir,
+		MinecraftDir:        gameDir,
 		VersionID:           opts.VersionID,
 		ParentVersionID:     parentID,
 		NativesDir:          nativesDir,
@@ -355,4 +370,88 @@ func isLegacyVersion(versionID string) bool {
 		}
 	}
 	return false
+}
+
+func isOptiFinePatchArchive(jarPath string) bool {
+	if strings.TrimSpace(jarPath) == "" {
+		return false
+	}
+	r, err := zip.OpenReader(jarPath)
+	if err != nil {
+		return false
+	}
+	defer r.Close()
+
+	var hasPatcherClass, hasPatchEntries bool
+	for _, f := range r.File {
+		if f.Name == "optifine/Patcher.class" {
+			hasPatcherClass = true
+		} else if strings.HasPrefix(strings.ToLower(f.Name), "patch/") {
+			hasPatchEntries = true
+		}
+		if hasPatcherClass && hasPatchEntries {
+			return true
+		}
+	}
+	return false
+}
+
+func ensurePatchedOptiFineLibraries(libPaths []string, baseClientJar, javaPath string, onProgress func(percent float64, message string)) error {
+	if baseClientJar == "" || javaPath == "" {
+		return nil
+	}
+	if _, err := os.Stat(baseClientJar); err != nil {
+		return nil
+	}
+	for _, libPath := range libPaths {
+		if !strings.Contains(strings.ToLower(filepath.Base(libPath)), "optifine") {
+			continue
+		}
+		if !isOptiFinePatchArchive(libPath) {
+			continue
+		}
+
+		ext := filepath.Ext(libPath)
+		stem := strings.TrimSuffix(libPath, ext)
+		installerArchivePath := stem + "-installer" + ext
+		if !isOptiFinePatchArchive(installerArchivePath) {
+			src, err := os.Open(libPath)
+			if err != nil {
+				return fmt.Errorf("open OptiFine installer archive: %w", err)
+			}
+			tmpCopy := installerArchivePath + ".tmp"
+			dst, err := os.Create(tmpCopy)
+			if err != nil {
+				_ = src.Close()
+				return fmt.Errorf("create OptiFine installer backup: %w", err)
+			}
+			_, copyErr := io.Copy(dst, src)
+			_ = src.Close()
+			if closeErr := dst.Close(); closeErr != nil && copyErr == nil {
+				copyErr = closeErr
+			}
+			if copyErr != nil {
+				_ = os.Remove(tmpCopy)
+				return fmt.Errorf("copy OptiFine installer backup: %w", copyErr)
+			}
+			if err := os.Rename(tmpCopy, installerArchivePath); err != nil {
+				_ = os.Remove(tmpCopy)
+				return fmt.Errorf("finalize OptiFine installer backup: %w", err)
+			}
+		}
+
+		if onProgress != nil {
+			onProgress(88, "Патчинг OptiFine...")
+		}
+		_ = os.Remove(libPath)
+
+		cmd := exec.Command(javaPath, "-cp", installerArchivePath, "optifine.Patcher", baseClientJar, installerArchivePath, libPath)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("optifine.Patcher failed (%v): %s", err, strings.TrimSpace(string(out)))
+		}
+		if info, err := os.Stat(libPath); err != nil || info.Size() == 0 {
+			return fmt.Errorf("optifine.Patcher did not produce %s", libPath)
+		}
+	}
+	return nil
 }

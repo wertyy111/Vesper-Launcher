@@ -1,8 +1,9 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { photinoBridge } from '../../bridge';
 import type { PanelRenderProps } from '../../types';
 import { AvatarImage } from '../common/AvatarImage';
 import { PanelHeader } from '../common/PanelHeader';
+import { StatusGlyph } from '../common/StatusGlyph';
 
 export function FriendsPanel({ launcher, friendDraft, setFriendDraft, setFriendDirty }: PanelRenderProps) {
   const friends = launcher.friends;
@@ -14,14 +15,6 @@ export function FriendsPanel({ launcher, friendDraft, setFriendDraft, setFriendD
 
   const [activeTab, setActiveTab] = useState<'all' | 'online' | 'requests'>('all');
   const [searchQuery, setSearchQuery] = useState('');
-
-  // Trigger layout change event on tab switch to recalculate liquid glass/WebGl textures
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      window.dispatchEvent(new Event('vesper-layout-change'));
-    }, 150);
-    return () => clearTimeout(timer);
-  }, [activeTab]);
 
   // Filtering lists based on search query
   const query = searchQuery.trim().toLowerCase();
@@ -44,9 +37,9 @@ export function FriendsPanel({ launcher, friendDraft, setFriendDraft, setFriendD
 
       <section className="mods-shell">
         {/* User Profile Card */}
-        <div className="mod-detail-card" style={{ padding: '12px 16px', display: 'flex', gap: '16px', alignItems: 'center', marginBottom: '14px', background: 'rgba(0, 0, 0, 0.45)' }}>
+        <div className="mod-detail-card friends-profile-banner" style={{ padding: '12px 16px', display: 'flex', gap: '16px', alignItems: 'center', marginBottom: '14px', background: 'var(--c2-card)' }}>
           <div style={{ display: 'flex', gap: '12px', alignItems: 'center', flex: 1 }}>
-            <div className="mod-detail-icon-container" style={{ width: '48px', height: '48px', minWidth: '48px', borderRadius: '10px', overflow: 'hidden' }}>
+            <div style={{ width: '48px', height: '48px', minWidth: '48px', flex: '0 0 48px', borderRadius: '10px', overflow: 'hidden' }}>
               <AvatarImage
                 url={friends.profileAvatarUrl}
                 placeholder={friends.profileAvatarPlaceholder}
@@ -54,20 +47,20 @@ export function FriendsPanel({ launcher, friendDraft, setFriendDraft, setFriendD
               />
             </div>
             <div>
-              <span style={{ fontSize: '10px', color: 'rgba(255, 255, 255, 0.45)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Мой профиль</span>
-              <h2 style={{ fontSize: '16px', margin: '1px 0 2px 0', fontWeight: 'bold', color: '#fff' }}>
+              <span style={{ fontSize: '10px', color: 'var(--c2-dim)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Мой профиль</span>
+              <h2 style={{ fontSize: '16px', margin: '1px 0 2px 0', fontWeight: 'bold', color: 'var(--c2-fg)' }}>
                 {friends.profileNickname || '—'}
               </h2>
-              <span className="mod-detail-badge" style={{ fontSize: '9px', padding: '1px 6px', background: 'rgba(255,255,255,0.08)', color: 'rgba(255,255,255,0.7)' }}>
+              <span className="mod-detail-badge" style={{ fontSize: '9px', padding: '1px 6px', background: 'var(--c2-card-hover)', color: 'var(--c2-muted)' }}>
                 {friends.profileType || 'Тип входа: оффлайн'}
               </span>
             </div>
           </div>
           
-          <div style={{ height: '40px', width: '1px', background: 'rgba(255, 255, 255, 0.1)' }} />
+          <div style={{ height: '40px', width: '1px', background: 'var(--c2-border)' }} />
 
           <div style={{ flex: 1.1 }}>
-            <span style={{ fontSize: '10px', color: 'rgba(255, 255, 255, 0.45)', textTransform: 'uppercase', letterSpacing: '0.5px', display: 'block', marginBottom: '4px' }}>
+            <span style={{ fontSize: '10px', color: 'var(--c2-dim)', textTransform: 'uppercase', letterSpacing: '0.5px', display: 'block', marginBottom: '4px' }}>
               Добавить друга
             </span>
             <div style={{ display: 'flex', gap: '6px' }}>
@@ -90,36 +83,40 @@ export function FriendsPanel({ launcher, friendDraft, setFriendDraft, setFriendD
                 placeholder="Никнейм игрока..."
                 style={{ flex: 1, minHeight: '30px', height: '30px', borderRadius: '8px', fontSize: '12px', padding: '0 10px' }}
               />
-              <button
-                className="primary-button compact left-liquid-glass-button settings-liquid-glass-button"
-                disabled={!friends.canManage}
-                onClick={() => {
-                  const target = friendDraft.trim();
-                  setFriendDirty(false);
-                  setFriendDraft('');
-                  photinoBridge.sendCommand('friends.add', { username: target });
-                }}
-                style={{ height: '30px', minWidth: '30px', borderRadius: '8px', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 0 }}
-                type="button"
-              >
-                <span className="settings-liquid-glass-layer liquid-glass-layer" aria-hidden="true" />
-                <span className="left-liquid-glass-content" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
-                    <line x1="12" y1="5" x2="12" y2="19" />
-                    <line x1="5" y1="12" x2="19" y2="12" />
-                  </svg>
-                </span>
-              </button>
+              <div className="vesper-badge-anchor">
+                <button
+                  className="primary-button compact left-liquid-glass-button settings-liquid-glass-button"
+                  disabled={!friends.canManage}
+                  onClick={() => {
+                    const target = friendDraft.trim();
+                    setFriendDirty(false);
+                    setFriendDraft('');
+                    photinoBridge.sendCommand('friends.add', { username: target });
+                  }}
+                  style={{ height: '30px', minWidth: '30px', borderRadius: '8px', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 0 }}
+                  type="button"
+                >
+                  <span className="settings-liquid-glass-layer liquid-glass-layer" aria-hidden="true" />
+                  <span className="left-liquid-glass-content" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
+                      <line x1="12" y1="5" x2="12" y2="19" />
+                      <line x1="5" y1="12" x2="19" y2="12" />
+                    </svg>
+                  </span>
+                </button>
+                {statusError ? (
+                  <StatusGlyph
+                    kind="error"
+                    tooltip={statusError}
+                    role="alert"
+                  />
+                ) : null}
+              </div>
             </div>
           </div>
         </div>
 
         {/* Toolbar & Filter Tabs */}
-        {statusError ? (
-          <div style={{ marginBottom: '10px', padding: '8px 12px', borderRadius: '10px', background: 'rgba(229, 57, 53, 0.18)', border: '1px solid rgba(255, 110, 110, 0.35)', color: '#ffd6d6', fontSize: '12px' }}>
-            {statusError}
-          </div>
-        ) : null}
         <div style={{ marginBottom: '10px' }}>
           <div className={`settings-segmented-toggle friends-toggle left-liquid-glass-button settings-liquid-glass-button ${
             activeTab === 'all' ? 'is-tab0-active' :
@@ -154,7 +151,7 @@ export function FriendsPanel({ launcher, friendDraft, setFriendDraft, setFriendD
         <div className="friends-grid">
           {activeTab === 'requests' ? (
             filteredRequests.length === 0 ? (
-              <p className="friends-empty-copy" style={{ gridColumn: '1 / -1', textAlign: 'center', padding: '24px 0', color: 'rgba(255,255,255,0.4)', fontSize: '12px' }}>
+              <p className="friends-empty-copy" style={{ gridColumn: '1 / -1', textAlign: 'center', padding: '24px 0', color: 'var(--c2-dim)', fontSize: '12px' }}>
                 Нет входящих запросов.
               </p>
             ) : (
@@ -163,14 +160,14 @@ export function FriendsPanel({ launcher, friendDraft, setFriendDraft, setFriendD
                 return (
                 <article key={requestId} className="friend-row-card">
                   <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flex: 1, minWidth: 0 }}>
-                    <div className="mod-detail-icon-container" style={{ width: '32px', height: '32px', minWidth: '32px', borderRadius: '6px', overflow: 'hidden' }}>
+                    <div style={{ width: '32px', height: '32px', minWidth: '32px', flex: '0 0 32px', borderRadius: '6px', overflow: 'hidden' }}>
                       <AvatarImage url={req.avatarUrl} placeholder={req.avatarPlaceholder} alt={String(req.username)} />
                     </div>
                     <div style={{ display: 'grid', minWidth: 0 }}>
-                      <h3 style={{ textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap', fontSize: '13px', margin: 0, color: '#fff' }}>
+                      <h3 style={{ textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap', fontSize: '13px', margin: 0, color: 'var(--c2-fg)' }}>
                         {req.username}
                       </h3>
-                      <span style={{ fontSize: '10px', color: 'rgba(255, 255, 255, 0.45)', whiteSpace: 'nowrap', textOverflow: 'ellipsis', overflow: 'hidden' }}>
+                      <span style={{ fontSize: '10px', color: 'var(--c2-muted)', whiteSpace: 'nowrap', textOverflow: 'ellipsis', overflow: 'hidden' }}>
                         {req.subtitleText || 'Запрос в друзья'}
                       </span>
                     </div>
@@ -198,14 +195,14 @@ export function FriendsPanel({ launcher, friendDraft, setFriendDraft, setFriendD
             )
           ) : (
             filteredFriends.length === 0 ? (
-              <p className="friends-empty-copy" style={{ gridColumn: '1 / -1', textAlign: 'center', padding: '24px 0', color: 'rgba(255,255,255,0.4)', fontSize: '12px' }}>
+              <p className="friends-empty-copy" style={{ gridColumn: '1 / -1', textAlign: 'center', padding: '24px 0', color: 'var(--c2-dim)', fontSize: '12px' }}>
                 Список друзей пуст.
               </p>
             ) : (
               filteredFriends.map((friend) => (
                 <article key={String(friend.username)} className="friend-row-card">
                   <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flex: 1, minWidth: 0 }}>
-                    <div className="mod-detail-icon-container" style={{ width: '32px', height: '32px', minWidth: '32px', borderRadius: '6px', overflow: 'hidden', position: 'relative' }}>
+                    <div style={{ width: '32px', height: '32px', minWidth: '32px', flex: '0 0 32px', borderRadius: '6px', overflow: 'hidden', position: 'relative' }}>
                       <AvatarImage url={friend.avatarUrl} placeholder={friend.avatarPlaceholder} alt={String(friend.username)} />
                       <span className={`presence-dot ${friend.isOnline ? 'online' : ''}`} style={{
                         position: 'absolute',
@@ -221,10 +218,10 @@ export function FriendsPanel({ launcher, friendDraft, setFriendDraft, setFriendD
                       }} />
                     </div>
                     <div style={{ display: 'grid', minWidth: 0 }}>
-                      <h3 style={{ textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap', fontSize: '13px', margin: 0, color: '#fff' }}>
+                      <h3 style={{ textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap', fontSize: '13px', margin: 0, color: 'var(--c2-fg)' }}>
                         {friend.username}
                       </h3>
-                      <span style={{ fontSize: '10px', color: 'rgba(255, 255, 255, 0.45)', whiteSpace: 'nowrap', textOverflow: 'ellipsis', overflow: 'hidden' }} title={friend.activityText || friend.presenceText}>
+                      <span style={{ fontSize: '10px', color: 'var(--c2-muted)', whiteSpace: 'nowrap', textOverflow: 'ellipsis', overflow: 'hidden' }} title={friend.activityText || friend.presenceText}>
                         {friend.activityText || friend.presenceText}
                       </span>
                     </div>
@@ -256,7 +253,7 @@ export function FriendsPanel({ launcher, friendDraft, setFriendDraft, setFriendD
         </div>
 
         {/* System status description */}
-        <p style={{ fontSize: '11px', color: 'rgba(255, 255, 255, 0.3)', marginTop: '16px', textAlign: 'center', lineHeight: '1.4' }}>
+        <p style={{ fontSize: '11px', color: 'var(--c2-dim)', marginTop: '16px', textAlign: 'center', lineHeight: '1.4' }}>
           {friends.vesperNetStatus}
         </p>
       </section>

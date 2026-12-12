@@ -80,7 +80,7 @@ export function CatalogIcon({ url, fallbackUrl, name }: { url?: unknown; fallbac
           className="loaded"
           src={imageUrl}
           alt=""
-          loading="eager"
+          loading="lazy"
           decoding="async"
           referrerPolicy="no-referrer"
           onError={() => {

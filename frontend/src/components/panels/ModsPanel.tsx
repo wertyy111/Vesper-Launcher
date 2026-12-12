@@ -147,36 +147,98 @@ function formatCount(count: number | string | undefined): string {
   return String(num);
 }
 
+const ALLOWED_HTML_TAGS = new Set([
+  'p', 'br', 'hr', 'h1', 'h2', 'h3', 'h4', 'strong', 'b', 'em', 'i', 'u',
+  'code', 'pre', 'ul', 'ol', 'li', 'a', 'img', 'center', 'blockquote', 'div', 'span'
+]);
+
+function sanitizeHtml(rawHtml: string): string {
+  const doc = new DOMParser().parseFromString(rawHtml, 'text/html');
+  const cleanNode = (node: Node): Node | null => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      return document.createTextNode(node.textContent || '');
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) {
+      return null;
+    }
+    const el = node as HTMLElement;
+    const tag = el.tagName.toLowerCase();
+    if (!ALLOWED_HTML_TAGS.has(tag)) {
+      const frag = document.createDocumentFragment();
+      el.childNodes.forEach((child) => {
+        const cleaned = cleanNode(child);
+        if (cleaned) frag.appendChild(cleaned);
+      });
+      return frag;
+    }
+    const out = document.createElement(tag);
+    if (tag === 'a') {
+      const href = el.getAttribute('href') || '';
+      if (/^https?:\/\//i.test(href)) {
+        out.setAttribute('href', href);
+        out.setAttribute('target', '_blank');
+        out.setAttribute('rel', 'noreferrer');
+      }
+    } else if (tag === 'img') {
+      const src = el.getAttribute('src') || '';
+      if (/^https?:\/\//i.test(src)) {
+        out.setAttribute('src', src);
+        out.setAttribute('alt', el.getAttribute('alt') || '');
+        out.setAttribute('loading', 'lazy');
+      } else {
+        return null;
+      }
+    }
+    el.childNodes.forEach((child) => {
+      const cleaned = cleanNode(child);
+      if (cleaned) out.appendChild(cleaned);
+    });
+    return out;
+  };
+
+  const container = document.createElement('div');
+  doc.body.childNodes.forEach((child) => {
+    const cleaned = cleanNode(child);
+    if (cleaned) container.appendChild(cleaned);
+  });
+  return container.innerHTML;
+}
+
 function renderMarkdown(md: string): string {
   if (!md) return '';
-  let html = md
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-  
+  let html = md.replace(/<!--[\s\S]*?-->/g, '');
+
+  // Linked images [![alt](img)](link) -> <a href="link"><img src="img" alt="alt"/></a>
+  html = html.replace(/\[!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$3"><img src="$2" alt="$1" /></a>');
+  // Markdown images ![alt](url)
+  html = html.replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g, '<img src="$2" alt="$1" />');
+  // Markdown links [text](url)
+  html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2">$1</a>');
+
+  html = html.replace(/^#### (.*$)/gim, '<h4>$1</h4>');
   html = html.replace(/^### (.*$)/gim, '<h3>$1</h3>');
   html = html.replace(/^## (.*$)/gim, '<h2>$1</h2>');
   html = html.replace(/^# (.*$)/gim, '<h1>$1</h1>');
-  
+  html = html.replace(/^\s*---\s*$/gim, '<hr />');
+
   html = html.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
-  html = html.replace(/\*(.*?)\*/g, '<em>$1</em>');
-  
-  html = html.replace(/^\* (.*$)/gim, '<li>$1</li>');
+  html = html.replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?]|$)/g, '$1<em>$2</em>');
+  html = html.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+
+  html = html.replace(/^\s*[-*] (.*$)/gim, '<li>$1</li>');
   html = html.replace(/<\/li>\n<li>/g, '</li><li>');
   html = html.replace(/(<li>.*<\/li>)/g, '<ul>$1</ul>');
-  
-  html = html.replace(/\[(.*?)\]\((.*?)\)/g, '<a href="$2" target="_blank">$1</a>');
 
-  html = html.split('\n').map(line => {
+  html = html.split('\n').map((line) => {
     const trimmed = line.trim();
-    if (trimmed.startsWith('<h') || trimmed.startsWith('<ul') || trimmed.startsWith('<li') || trimmed.startsWith('</ul')) {
+    if (!trimmed) return '';
+    if (/^<\/?(h[1-4]|ul|ol|li|p|div|center|img|hr|blockquote|pre|a\b)/i.test(trimmed)) {
       return line;
     }
-    if (!trimmed) return '';
     return `<p>${line}</p>`;
   }).join('\n');
 
-  return html;
+  return sanitizeHtml(html);
 }
 
 interface ProjectVersion {
@@ -211,11 +273,15 @@ export function ModsPanel({ launcher }: PanelRenderProps) {
     title: string;
     description: string;
     body: string;
+    translatedDescription?: string;
+    translatedBody?: string;
     downloads: string;
     followers: string;
     iconUrl?: string;
     categories: string[];
+    gallery?: Array<{ url: string; title?: string }>;
   } | null>(null);
+  const [showOriginalText, setShowOriginalText] = useState(false);
   const [isDetailsLoading, setIsDetailsLoading] = useState(false);
   const [detailsTab, setDetailsTab] = useState<'info' | 'versions'>('info');
 
@@ -365,6 +431,12 @@ export function ModsPanel({ launcher }: PanelRenderProps) {
         const res = await fetch(`https://api.modrinth.com/v2/project/${projectId}`);
         if (res.ok) {
           const data = await res.json();
+          const gallery = Array.isArray(data.gallery)
+            ? data.gallery
+                .filter((g: any) => typeof g?.url === 'string' && g.url)
+                .map((g: any) => ({ url: g.url, title: g.title || '' }))
+            : [];
+          setShowOriginalText(false);
           setSelectedProjectDetail({
             projectId: data.id,
             title: data.title,
@@ -373,7 +445,13 @@ export function ModsPanel({ launcher }: PanelRenderProps) {
             downloads: formatCount(data.downloads),
             followers: formatCount(data.followers),
             iconUrl: resolvedIconUrl || data.icon_url,
-            categories: data.categories || []
+            categories: data.categories || [],
+            gallery
+          });
+          photinoBridge.sendCommand('mods.translateDetail', {
+            projectId: data.id,
+            description: data.description || '',
+            body: data.body || ''
           });
         }
       } catch (err) {
@@ -382,6 +460,46 @@ export function ModsPanel({ launcher }: PanelRenderProps) {
         setIsDetailsLoading(false);
       }
     }
+  };
+
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(true);
+
+  useEffect(() => {
+    setHasMore(true);
+    setLoadingMore(false);
+  }, [mods.searchQuery, selectedCategory, mods.provider]);
+
+  useEffect(() => {
+    const rt = (window as any).runtime;
+    if (!rt?.EventsOn) return;
+    const offMore = rt.EventsOn('vesper:mods_more_done', (data: any) => {
+      setLoadingMore(false);
+      if (Number(data?.added ?? 0) === 0) {
+        setHasMore(false);
+      }
+    });
+    const offTr = rt.EventsOn('vesper:mod_translated', (data: any) => {
+      if (!data?.projectId) return;
+      setSelectedProjectDetail((prev) => {
+        if (!prev || prev.projectId !== data.projectId) return prev;
+        return {
+          ...prev,
+          translatedDescription: data.description || prev.description,
+          translatedBody: data.body || prev.body
+        };
+      });
+    });
+    return () => {
+      if (typeof offMore === 'function') offMore();
+      if (typeof offTr === 'function') offTr();
+    };
+  }, []);
+
+  const loadMoreCatalog = () => {
+    if (loadingMore || isCatalogLoading || !hasMore || mods.provider === 'curseforge' || items.length === 0) return;
+    setLoadingMore(true);
+    photinoBridge.sendCommand('mods.loadMore');
   };
 
   return (
@@ -426,7 +544,7 @@ export function ModsPanel({ launcher }: PanelRenderProps) {
                 </div>
                 <div className="mod-detail-title-block">
                   <h2>{selectedProjectDetail.title}</h2>
-                  <p>{selectedProjectDetail.description}</p>
+                  <p>{!showOriginalText && selectedProjectDetail.translatedDescription ? selectedProjectDetail.translatedDescription : selectedProjectDetail.description}</p>
                   
                   <div className="mod-detail-stats">
                     <span className="mod-detail-stat">
@@ -451,10 +569,40 @@ export function ModsPanel({ launcher }: PanelRenderProps) {
               <div className="mod-detail-tabs">
                 <button className={`mod-detail-tab-button ${detailsTab === 'info' ? 'active' : ''}`} onClick={() => setDetailsTab('info')} type="button">Описание</button>
                 <button className={`mod-detail-tab-button ${detailsTab === 'versions' ? 'active' : ''}`} onClick={() => setDetailsTab('versions')} type="button">Версии</button>
+                {selectedProjectDetail.translatedBody ? (
+                  <button
+                    className="mod-detail-tab-button"
+                    style={{ marginLeft: 'auto' }}
+                    onClick={() => setShowOriginalText((prev) => !prev)}
+                    type="button"
+                  >
+                    {showOriginalText ? 'Перевод' : 'Оригинал'}
+                  </button>
+                ) : null}
               </div>
 
               {detailsTab === 'info' ? (
-                <div className="mod-detail-body" dangerouslySetInnerHTML={{ __html: renderMarkdown(selectedProjectDetail.body) }} />
+                <>
+                  {selectedProjectDetail.gallery && selectedProjectDetail.gallery.length > 0 ? (
+                    <div className="mod-detail-gallery">
+                      {selectedProjectDetail.gallery.map((g, idx) => (
+                        <a key={idx} className="mod-detail-gallery-item" href={g.url} target="_blank" rel="noreferrer" title={g.title || 'Скриншот'}>
+                          <img src={g.url} alt={g.title || ''} loading="lazy" />
+                        </a>
+                      ))}
+                    </div>
+                  ) : null}
+                  <div
+                    className="mod-detail-body"
+                    dangerouslySetInnerHTML={{
+                      __html: renderMarkdown(
+                        !showOriginalText && selectedProjectDetail.translatedBody
+                          ? selectedProjectDetail.translatedBody
+                          : selectedProjectDetail.body
+                      )
+                    }}
+                  />
+                </>
               ) : (
                 <div className="mod-detail-body" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                   <h3>Доступные версии</h3>
@@ -557,7 +705,15 @@ export function ModsPanel({ launcher }: PanelRenderProps) {
               ))}
             </div>
 
-            <div className="catalog-grid">
+            <div
+              className="catalog-grid"
+              onScroll={(e) => {
+                const el = e.currentTarget;
+                if (el.scrollHeight - el.scrollTop - el.clientHeight < 180) {
+                  loadMoreCatalog();
+                }
+              }}
+            >
               {isCatalogLoading || isDetailsLoading ? <p className="friends-empty-copy">Загружаю каталог...</p> : null}
               {!isCatalogLoading && !isDetailsLoading && items.length === 0 ? <p className="friends-empty-copy">{emptyMessage}</p> : null}
               {!isCatalogLoading && !isDetailsLoading && items.map((item) => (
@@ -604,6 +760,18 @@ export function ModsPanel({ launcher }: PanelRenderProps) {
                   </div>
                 </article>
               ))}
+              {!isCatalogLoading && !isDetailsLoading && items.length > 0 && hasMore && mods.provider !== 'curseforge' ? (
+                <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'center', padding: '.5rem 0' }}>
+                  <button
+                    type="button"
+                    className="subtle-button compact"
+                    disabled={loadingMore}
+                    onClick={loadMoreCatalog}
+                  >
+                    {loadingMore ? 'Загружаю ещё...' : `Загрузить ещё (показано ${items.length})`}
+                  </button>
+                </div>
+              ) : null}
             </div>
           </>
         )}

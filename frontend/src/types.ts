@@ -37,12 +37,10 @@ export interface HostEnvelope {
   message?: string;
 }
 
-export interface GlassTuningSettings {
-  refraction: number;
-  bevelDepth: number;
-  bevelWidth: number;
-  frost: number;
-  resolution: number;
+export interface VesperThemeConfig {
+  glassColor: string;
+  surfaceColor: string;
+  glassOpacity: number;
 }
 
 export interface PanelRenderProps {
@@ -61,6 +59,9 @@ export interface PanelRenderProps {
   setJvmArgsDraft: (draft: string) => void;
   setJvmArgsDirty: (dirty: boolean) => void;
   toggleSelectedMod: (projectId: string) => void;
-  glassTuning: GlassTuningSettings;
-  setGlassTuningValue: (field: keyof GlassTuningSettings, value: number) => void;
+  uiTheme: VesperThemeConfig;
+  setUiTheme: (next: VesperThemeConfig) => void;
+  resetUiTheme: () => void;
+  activeSettingsTab: string;
+  setActiveSettingsTab: (tabId: string) => void;
 }

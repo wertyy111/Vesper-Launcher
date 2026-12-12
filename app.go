@@ -11,17 +11,24 @@ import (
 )
 
 type App struct {
-	ctx    context.Context
-	state  *state.LauncherState
-	bridge *bridge.BridgeService
+	ctx        context.Context
+	state      *state.LauncherState
+	bridge     *bridge.BridgeService
+	splashMode bool
 }
 
 func NewApp() *App {
+	return NewAppWithOptions(false, false, "")
+}
+
+func NewAppWithOptions(splashMode, skipUpdateCheck bool, splashReadyURL string) *App {
 	s := state.NewLauncherState()
 	b := bridge.NewBridgeService(s)
+	b.SetSplashOptions(splashMode, skipUpdateCheck, splashReadyURL)
 	return &App{
-		state:  s,
-		bridge: b,
+		state:      s,
+		bridge:     b,
+		splashMode: splashMode,
 	}
 }
 
@@ -41,9 +48,9 @@ func (a *App) startup(ctx context.Context) {
 		}
 	})
 
-	// Periodic heartbeat snapshot refresh (only as fallback, real events push immediately)
+	// Periodic heartbeat snapshot refresh (only as rare fallback, real events push immediately)
 	go func() {
-		ticker := time.NewTicker(10 * time.Second)
+		ticker := time.NewTicker(60 * time.Second)
 		defer ticker.Stop()
 		for {
 			select {
@@ -57,6 +64,12 @@ func (a *App) startup(ctx context.Context) {
 }
 
 func (a *App) domReady(ctx context.Context) {
+	if a.splashMode {
+		wailsRuntime.WindowCenter(ctx)
+		a.bridge.EmitSnapshot()
+		return
+	}
+
 	if wailsRuntime.WindowIsMaximised(ctx) {
 		wailsRuntime.WindowUnmaximise(ctx)
 	}
@@ -71,6 +84,17 @@ func (a *App) domReady(ctx context.Context) {
 	wailsRuntime.WindowSetSize(ctx, w, h)
 	wailsRuntime.WindowCenter(ctx)
 	a.bridge.EmitSnapshot()
+
+	go func() {
+		timer := time.NewTimer(1200 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+			a.bridge.NotifySplashReady()
+		}
+	}()
 }
 
 // SendCommand is exposed to the frontend JS runtime.

@@ -118,9 +118,16 @@ func main() {
 				kind = "archive"
 			}
 
-			// Do not overwrite direct installer/binary/dmg assets with archives
-			if existing, exists := manifest.Latest.Assets[platform]; exists && kind == "archive" && existing.Kind != "archive" {
-				continue
+			// Prefer auto-updatable assets (portable binary / .exe / .zip / .tar.gz) over OS installers (.dmg / .deb)
+			if existing, exists := manifest.Latest.Assets[platform]; exists {
+				existingIsInstaller := existing.Kind == "dmg" || existing.Kind == "deb"
+				newIsInstaller := kind == "dmg" || kind == "deb"
+				if !existingIsInstaller && newIsInstaller {
+					continue
+				}
+				if kind == "archive" && (existing.Kind == "portable" || existing.Kind == "installer") {
+					continue
+				}
 			}
 
 			manifest.Latest.Assets[platform] = updater.Asset{
